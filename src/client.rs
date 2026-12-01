@@ -13,17 +13,27 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+/// Что делать после установки соединения.
+pub enum Mode {
+    /// интерактивный шелл хоста
+    Shell,
+    /// проброс портов (ЛОКАЛЬНЫЙ, УДАЛЁННЫЙ)
+    Forward(Vec<(u16, u16)>),
+    /// запустить ssh через туннель (ключ ставится автоматически)
+    Ssh(crate::tunnel::SshJob),
+}
+
 // ------------------------------------------------------------ транспорты
 
-pub async fn direct(addr: &str, secret: &Secret, fwd: &[(u16, u16)]) -> Result<i32> {
+pub async fn direct(addr: &str, secret: &Secret, mode: &Mode) -> Result<i32> {
     let addr = with_port(addr, DEFAULT_HOST_PORT);
     let s = connect_tcp(&addr).await?;
     let (mut r, mut w) = s.into_split();
     let crypto = handshake_initiator(&mut r, &mut w, secret).await?;
-    session(r, w, crypto, fwd).await
+    session(r, w, crypto, mode).await
 }
 
-pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: bool, fwd: &[(u16, u16)]) -> Result<i32> {
+pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: bool, mode: &Mode) -> Result<i32> {
     let addr = with_port(addr, DEFAULT_RELAY_PORT);
     let mut s = connect_tcp(&addr).await?;
     let tok = token.map(|t| format!(" {t}")).unwrap_or_default();
@@ -45,7 +55,7 @@ pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: 
             drop((r, w)); // релей больше не нужен
             let Direct { ep, conn, r, w, crypto } = d;
             eprintln!("[zc: прямое соединение (UDP/QUIC)]");
-            let res = session(r, w, crypto, fwd).await;
+            let res = session(r, w, crypto, mode).await;
             conn.close(0u32.into(), b"bye");
             let _ = timeout(Duration::from_secs(1), ep.wait_idle()).await; // дать close уйти в сеть
             res
@@ -56,7 +66,7 @@ pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: 
             } else {
                 eprintln!("[zc: через релей — пробить NAT не удалось]");
             }
-            session(r, w, crypto, fwd).await
+            session(r, w, crypto, mode).await
         }
     }
 }
@@ -98,7 +108,7 @@ pub async fn ssh(dest: &str, extra: &[String], remote_zc: &str) -> Result<i32> {
             ),
         }
     }
-    session(r, w, Crypto::plain(), &[]).await
+    session(r, w, Crypto::plain(), &Mode::Shell).await
 }
 
 async fn connect_tcp(addr: &str) -> Result<TcpStream> {
@@ -198,13 +208,15 @@ fn enable_windows_vt() {
     }
 }
 
-async fn session<R, W>(mut r: R, mut w: W, crypto: Crypto, fwd: &[(u16, u16)]) -> Result<i32>
+async fn session<R, W>(mut r: R, mut w: W, crypto: Crypto, mode: &Mode) -> Result<i32>
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin,
 {
-    if !fwd.is_empty() {
-        return crate::tunnel::run_client(r, w, crypto, fwd).await;
+    match mode {
+        Mode::Shell => {}
+        Mode::Forward(f) => return crate::tunnel::run_client(r, w, crypto, f).await,
+        Mode::Ssh(job) => return crate::tunnel::run_ssh(r, w, crypto, job).await,
     }
     let (cols, rows) = term_size();
     let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into());

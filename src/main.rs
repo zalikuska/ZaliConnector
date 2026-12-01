@@ -87,12 +87,25 @@ enum Cmd {
         #[arg(short, long)]
         file: Option<String>,
     },
-    /// Клиент через ssh: запускает `zc host --stdio` на удалённой машине (нужен zc и там).
+    /// ssh. `zc ssh пользователь@КОД` — через туннель zc (хост за NAT, ключ ставится сам);
+    /// `zc ssh пользователь@хост` — обычный ssh до машины, где запускается `zc host --stdio` (нужен zc и там).
     Ssh {
-        /// Путь к zc на удалённой машине
+        /// Путь к zc на удалённой машине (только для обычного ssh)
         #[arg(long, default_value = "zc")]
         remote_zc: String,
-        /// пользователь@хост
+        /// Релей АДРЕС[:ПОРТ] (для режима с КОДом)
+        #[arg(short, long)]
+        relay: Option<String>,
+        /// Токен релея (для режима с КОДом)
+        #[arg(long, env = "ZC_RELAY_TOKEN")]
+        relay_token: Option<String>,
+        /// Не пробивать NAT, гнать через релей (для режима с КОДом)
+        #[arg(long)]
+        no_direct: bool,
+        /// Порт sshd на хосте (для режима с КОДом)
+        #[arg(long, default_value_t = 22)]
+        remote_port: u16,
+        /// пользователь@КОД (через zc) или пользователь@хост
         dest: String,
         /// Остальные аргументы отдаются ssh как есть (например: -p 2222 -i ~/.ssh/key)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -162,6 +175,7 @@ async fn real_main() -> Result<i32> {
         }
         Cmd::Connect { target, relay, relay_token, code, no_direct, forward } => {
             let fwd = forward.iter().map(|f| tunnel::parse_forward(f)).collect::<Result<Vec<_>>>()?;
+            let mode = if fwd.is_empty() { client::Mode::Shell } else { client::Mode::Forward(fwd) };
             let st = config::load_settings();
             let is_code = |t: &str| t.starts_with("zc1-") && !t.contains('@');
             let use_relay = relay.is_some() || target.as_deref().is_none_or(is_code);
@@ -172,7 +186,7 @@ async fn real_main() -> Result<i32> {
                     Some(c) => Secret::parse(&c)?,
                     None => ask_code()?,
                 };
-                client::relay(&relay, token.as_deref(), &secret, no_direct, &fwd).await
+                client::relay(&relay, token.as_deref(), &secret, no_direct, &mode).await
             } else {
                 let mut target = target.unwrap();
                 let mut code = code;
@@ -186,7 +200,7 @@ async fn real_main() -> Result<i32> {
                     Some(c) => Secret::parse(&c)?,
                     None => ask_code()?,
                 };
-                client::direct(&target, &secret, &fwd).await
+                client::direct(&target, &secret, &mode).await
             }
         }
         Cmd::Authorize { key, file } => {
@@ -209,7 +223,32 @@ async fn real_main() -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Ssh { remote_zc, dest, ssh_args } => client::ssh(&dest, &ssh_args, &remote_zc).await,
+        Cmd::Ssh { remote_zc, relay, relay_token, no_direct, remote_port, dest, ssh_args } => {
+            let (user, host) = match dest.rsplit_once('@') {
+                Some((u, h)) => (u.to_string(), h.to_string()),
+                None => (String::new(), dest.clone()),
+            };
+            if host.starts_with("zc1-") {
+                if user.is_empty() {
+                    anyhow::bail!("укажите пользователя на хосте: zc ssh пользователь@{host}");
+                }
+                let st = config::load_settings();
+                let relay = relay.unwrap_or_else(|| st.relay_or_default());
+                let token = relay_token.or(st.token);
+                let secret = Secret::parse(&host)?;
+                let mode = client::Mode::Ssh(tunnel::SshJob {
+                    user,
+                    alias: format!("zc-{}", &secret.room()[..8]),
+                    // `zc ssh user@КОД -i key -- команда`: до `--` опции ssh, после — команда на хосте
+                    extra: ssh_args.iter().take_while(|a| *a != "--").cloned().collect(),
+                    cmd: ssh_args.iter().skip_while(|a| *a != "--").skip(1).cloned().collect(),
+                    remote_port,
+                });
+                client::relay(&relay, token.as_deref(), &secret, no_direct, &mode).await
+            } else {
+                client::ssh(&dest, &ssh_args, &remote_zc).await
+            }
+        }
         Cmd::Config { relay, token } => {
             let mut st = config::load_settings();
             if relay.is_some() || token.is_some() {

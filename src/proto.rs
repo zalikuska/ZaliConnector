@@ -200,6 +200,10 @@ pub enum Msg {
     TData { id: u32, data: Vec<u8> },
     /// закрыть туннельное соединение `id` (в обе стороны)
     TClose { id: u32 },
+    /// клиент → хост: добавить публичный ssh-ключ в authorized_keys хоста
+    AuthKey(String),
+    /// хост → клиент: результат («ok: …» или «err: …»)
+    AuthKeyResult(String),
 }
 
 impl Msg {
@@ -255,6 +259,16 @@ impl Msg {
                 v.extend_from_slice(&id.to_be_bytes());
                 v
             }
+            Msg::AuthKey(k) => {
+                let mut v = vec![12];
+                v.extend_from_slice(k.as_bytes());
+                v
+            }
+            Msg::AuthKeyResult(t) => {
+                let mut v = vec![13];
+                v.extend_from_slice(t.as_bytes());
+                v
+            }
         }
     }
 
@@ -278,6 +292,8 @@ impl Msg {
             9 if rest.len() >= 6 => Msg::Open { id: u32at(0), port: u16at(4) },
             10 if rest.len() >= 4 => Msg::TData { id: u32at(0), data: rest[4..].to_vec() },
             11 if rest.len() >= 4 => Msg::TClose { id: u32at(0) },
+            12 => Msg::AuthKey(String::from_utf8_lossy(rest).into_owned()),
+            13 => Msg::AuthKeyResult(String::from_utf8_lossy(rest).into_owned()),
             t => bail!("неизвестное сообщение (тип {t})"),
         })
     }

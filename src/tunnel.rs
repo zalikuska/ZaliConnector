@@ -108,6 +108,16 @@ where
                     }
                 }
                 Some(Msg::Open { id, port }) => on_open(id, port),
+                Some(Msg::AuthKey(k)) => {
+                    // хост: клиент просит добавить свой публичный ключ (код доступа он уже доказал)
+                    let reply = match crate::authkey::add(&k) {
+                        Ok((p, n)) => format!("ok: {} ({})", if n > 0 { "ключ добавлен" } else { "ключ уже был" }, p.display()),
+                        Err(e) => format!("err: {e:#}"),
+                    };
+                    if send(w, crypto, &Msg::AuthKeyResult(reply)).await.is_err() {
+                        return Some("соединение потеряно");
+                    }
+                }
                 Some(Msg::Exit(_)) => return Some("хост завершил сессию"),
                 Some(_) => {}
                 None => return Some("соединение потеряно"),
@@ -182,18 +192,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin,
 {
-    send(&mut w, &crypto, &Msg::Forward).await?;
-    match timeout(Duration::from_secs(20), recv(&mut r, &crypto))
-        .await
-        .context("хост не отвечает")??
-    {
-        Some(Msg::Ready) => {}
-        Some(Msg::Data(_)) | Some(Msg::Exit(_)) => {
-            bail!("хост не поддерживает проброс портов — обновите zc на хосте")
-        }
-        Some(m) => bail!("неожиданный ответ хоста: {m:?}"),
-        None => bail!("хост закрыл соединение (возможно, старая версия zc: обновите хост)"),
-    }
+    start_forward(&mut r, &mut w, &crypto).await?;
 
     let map: Map = Arc::new(Mutex::new(HashMap::new()));
     let (out_tx, out_rx) = mpsc::channel::<Msg>(256);
@@ -237,6 +236,139 @@ where
         None => {
             eprintln!("[zc: туннель закрыт]");
             Ok(0)
+        }
+    }
+}
+
+async fn start_forward<R, W>(r: &mut R, w: &mut W, crypto: &Crypto) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    send(w, crypto, &Msg::Forward).await?;
+    match timeout(Duration::from_secs(20), recv(r, crypto))
+        .await
+        .context("хост не отвечает")??
+    {
+        Some(Msg::Ready) => Ok(()),
+        Some(Msg::Data(_)) | Some(Msg::Exit(_)) => {
+            bail!("хост не поддерживает проброс портов — обновите zc на хосте")
+        }
+        Some(m) => bail!("неожиданный ответ хоста: {m:?}"),
+        None => bail!("хост закрыл соединение (возможно, старая версия zc: обновите хост)"),
+    }
+}
+
+/// Что запустить поверх туннеля в режиме `zc ssh`.
+pub struct SshJob {
+    pub user: String,
+    pub alias: String,       // HostKeyAlias: одинаковый для хоста при любом локальном порту
+    pub extra: Vec<String>,  // дополнительные аргументы ssh
+    pub cmd: Vec<String>,    // команда на хосте (пусто — интерактивный шелл)
+    pub remote_port: u16,
+}
+
+/// Публичный ключ для установки на хост: берём существующий ключ пользователя,
+/// иначе создаём отдельный ключ zc (в папке настроек) без парольной фразы.
+fn pick_key() -> Result<(String, std::path::PathBuf)> {
+    let home = crate::config::home_dir();
+    let mut cands: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(h) = &home {
+        for n in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+            cands.push(h.join(".ssh").join(n));
+        }
+    }
+    cands.push(crate::config::dir().join("id_ed25519"));
+    for k in &cands {
+        let pubf = k.with_extension(match k.extension() {
+            Some(e) => format!("{}.pub", e.to_string_lossy()),
+            None => "pub".into(),
+        });
+        if k.exists() {
+            if let Ok(t) = std::fs::read_to_string(&pubf) {
+                return Ok((t.trim().to_string(), k.clone()));
+            }
+        }
+    }
+    let k = crate::config::dir().join("id_ed25519");
+    std::fs::create_dir_all(crate::config::dir())?;
+    eprintln!("[zc: ssh-ключа нет, создаю отдельный: {}]", k.display());
+    let st = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "zc"])
+        .arg("-f")
+        .arg(&k)
+        .status()
+        .context("не могу запустить ssh-keygen (нужен OpenSSH-клиент)")?;
+    if !st.success() {
+        bail!("ssh-keygen не смог создать ключ");
+    }
+    let t = std::fs::read_to_string(k.with_extension("pub")).context("не прочитал созданный публичный ключ")?;
+    Ok((t.trim().to_string(), k))
+}
+
+/// `zc ssh user@КОД`: ставит ключ на хост через туннель, слушает свободный локальный порт и запускает ssh.
+pub async fn run_ssh<R, W>(mut r: R, mut w: W, crypto: Crypto, job: &SshJob) -> Result<i32>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    start_forward(&mut r, &mut w, &crypto).await?;
+
+    let (pubkey, privkey) = pick_key()?;
+    send(&mut w, &crypto, &Msg::AuthKey(pubkey)).await?;
+    match timeout(Duration::from_secs(20), recv(&mut r, &crypto)).await.context("хост не ответил на установку ключа")?? {
+        Some(Msg::AuthKeyResult(t)) => {
+            if let Some(ok) = t.strip_prefix("ok: ") {
+                eprintln!("[zc: {ok}]");
+            } else {
+                eprintln!("[zc: ключ не установлен на хосте ({}); вход по паролю]", t.trim_start_matches("err: "));
+            }
+        }
+        Some(m) => bail!("неожиданный ответ хоста: {m:?}"),
+        None => bail!("хост закрыл соединение"),
+    }
+
+    let map: Map = Arc::new(Mutex::new(HashMap::new()));
+    let (out_tx, out_rx) = mpsc::channel::<Msg>(256);
+    let l = TcpListener::bind(("127.0.0.1", 0)).await.context("не могу занять локальный порт")?;
+    let port = l.local_addr()?.port();
+    {
+        let (map, out) = (map.clone(), out_tx.clone());
+        let next = Arc::new(std::sync::atomic::AtomicU32::new(1));
+        let remote = job.remote_port;
+        tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = l.accept().await else { return };
+                let _ = s.set_nodelay(true);
+                let id = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
+                add(&map, id, tx);
+                if out.send(Msg::Open { id, port: remote }).await.is_err() {
+                    return;
+                }
+                pump(id, s, rx, out.clone(), map.clone());
+            }
+        });
+    }
+
+    let mut cmd = tokio::process::Command::new(std::env::var("ZC_SSH_BIN").unwrap_or_else(|_| "ssh".into()));
+    cmd.arg("-p").arg(port.to_string())
+        .args(["-o", &format!("HostKeyAlias={}", job.alias)])
+        .args(["-o", "StrictHostKeyChecking=accept-new", "-o", "IdentitiesOnly=yes", "-o", "ServerAliveInterval=15"])
+        .arg("-i").arg(&privkey)
+        .args(&job.extra)
+        .arg(format!("{}@127.0.0.1", job.user))
+        .args(&job.cmd)
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().context("не могу запустить ssh (нужен OpenSSH-клиент)")?;
+
+    let m = mux(r, &mut w, &crypto, map, out_tx, out_rx, |_, _| {}, None);
+    tokio::select! {
+        st = child.wait() => Ok(st?.code().unwrap_or(255)),
+        note = m => {
+            let _ = child.kill().await;
+            eprintln!("\r\n[zc: {}]", note.unwrap_or("туннель закрыт"));
+            Ok(255)
         }
     }
 }

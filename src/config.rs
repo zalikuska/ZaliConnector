@@ -3,15 +3,35 @@
 use crate::proto::Secret;
 use anyhow::{Context, Result};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+
+/// Домашний каталог пользователя (HOME, на Windows — USERPROFILE).
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
 
 fn dir() -> PathBuf {
     if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
         return PathBuf::from(x).join("zc");
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    home.join(".config").join("zc")
+    #[cfg(windows)]
+    if let Some(x) = std::env::var_os("APPDATA") {
+        return PathBuf::from(x).join("zc");
+    }
+    home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".config").join("zc")
+}
+
+/// Открывает файл для записи; на Unix с правами 600 (внутри секреты).
+fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    o.mode(0o600);
+    o.open(path)
 }
 
 /// Загружает секрет хоста; создаёт новый, если его нет (или `rotate`).
@@ -24,12 +44,7 @@ pub fn load_or_create_secret(rotate: bool) -> Result<Secret> {
     }
     let secret = Secret::generate()?;
     std::fs::create_dir_all(dir())?;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
+    let mut f = create_private(&path)
         .with_context(|| format!("не могу записать {}", path.display()))?;
     writeln!(f, "{}", secret.code())?;
     Ok(secret)
@@ -81,12 +96,7 @@ pub fn load_settings() -> Settings {
 pub fn save_settings(st: &Settings) -> Result<()> {
     std::fs::create_dir_all(dir())?;
     let path = settings_path();
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600) // внутри токен
-        .open(&path)
+    let mut f = create_private(&path)
         .with_context(|| format!("не могу записать {}", path.display()))?;
     if let Some(r) = &st.relay {
         writeln!(f, "relay={r}")?;

@@ -17,6 +17,9 @@ snow = "0.10.3"
 socket2 = "0.6.5"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "io-std", "macros", "sync", "time", "signal", "process"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation"] }
+
 [profile.release]
 opt-level = "z"
 lto = true

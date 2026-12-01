@@ -1,7 +1,7 @@
 name: release
 
-# Выпуск: git tag v0.1.0 && git push --tags
-# CI соберёт готовые бинарники, и install.sh будет просто скачивать их.
+# Выпуск: git tag v0.1.3 && git push --tags
+# CI соберёт готовые бинарники, и install.sh / install.ps1 будут просто скачивать их.
 on:
   push:
     tags: ["v*"]
@@ -19,6 +19,7 @@ jobs:
           - { os: macos-latest,     target: x86_64-apple-darwin }
           - { os: ubuntu-latest,    target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: windows-latest,   target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -32,11 +33,20 @@ jobs:
           echo "CC_$(echo '${{ matrix.target }}' | tr '-' '_')=musl-gcc" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package
+      - name: Package (unix)
+        if: runner.os != 'Windows'
         run: |
           name=zc-${{ matrix.target }}
           tar -czf "$name.tar.gz" -C target/${{ matrix.target }}/release zc
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "zc-${{ matrix.target }}"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/zc.exe" -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -FilePath "$name.zip.sha256" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: zc-${{ matrix.target }}

@@ -10,7 +10,6 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
-use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -117,7 +116,12 @@ struct RawMode(bool);
 
 impl RawMode {
     fn enable() -> Self {
-        RawMode(std::io::stdin().is_terminal() && crossterm::terminal::enable_raw_mode().is_ok())
+        let on = std::io::stdin().is_terminal() && crossterm::terminal::enable_raw_mode().is_ok();
+        #[cfg(windows)]
+        if on {
+            enable_windows_vt();
+        }
+        RawMode(on)
     }
 }
 
@@ -136,6 +140,62 @@ enum Input {
 
 fn term_size() -> (u16, u16) {
     crossterm::terminal::size().unwrap_or((80, 24))
+}
+
+/// Событие «размер окна изменился»: на Unix — SIGWINCH, на Windows — опрос размера.
+struct Winch {
+    #[cfg(unix)]
+    sig: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    last: (u16, u16),
+}
+
+impl Winch {
+    fn new() -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            Ok(Winch { sig: signal(SignalKind::window_change())? })
+        }
+        #[cfg(windows)]
+        {
+            Ok(Winch { last: term_size() })
+        }
+    }
+
+    async fn changed(&mut self) {
+        #[cfg(unix)]
+        {
+            self.sig.recv().await;
+        }
+        #[cfg(windows)]
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let now = term_size();
+            if now != self.last {
+                self.last = now;
+                return;
+            }
+        }
+    }
+}
+
+/// Windows: чтобы стрелки, Home/End и т.п. приходили как VT-последовательности,
+/// а удалённый вывод с escape-кодами корректно рисовался.
+#[cfg(windows)]
+fn enable_windows_vt() {
+    use windows_sys::Win32::System::Console::*;
+    unsafe {
+        let hin = GetStdHandle(STD_INPUT_HANDLE);
+        let mut m = 0;
+        if GetConsoleMode(hin, &mut m) != 0 {
+            SetConsoleMode(hin, m | ENABLE_VIRTUAL_TERMINAL_INPUT);
+        }
+        let hout = GetStdHandle(STD_OUTPUT_HANDLE);
+        if GetConsoleMode(hout, &mut m) != 0 {
+            SetConsoleMode(hout, m | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+    }
 }
 
 async fn session<R, W>(mut r: R, mut w: W, crypto: Crypto) -> Result<i32>
@@ -203,7 +263,7 @@ where
         }
     });
 
-    let mut winch = signal(SignalKind::window_change())?;
+    let mut winch = Winch::new()?;
     let mut stdout = tokio::io::stdout();
     let mut stdin_open = true;
 
@@ -229,7 +289,7 @@ where
                 Some(Input::Quit) => break (0, Some("отключено (~.)")),
                 None => stdin_open = false,
             },
-            _ = winch.recv() => {
+            _ = winch.changed() => {
                 let (cols, rows) = term_size();
                 let _ = send(&mut w, &crypto, &Msg::Resize { cols, rows }).await;
             }

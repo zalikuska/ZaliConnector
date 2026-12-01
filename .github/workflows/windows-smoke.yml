@@ -1,0 +1,60 @@
+name: windows-smoke
+
+# Реальная проверка на Windows: хост (ConPTY + PowerShell) и клиент, прямой режим и через релей.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release --locked
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zc = "$PWD\target\release\zc.exe"
+          & $zc --version
+          $env:XDG_CONFIG_HOME = "$env:RUNNER_TEMP\zccfg"
+          $code = (& $zc code).Trim()
+          Write-Host "code ok: $($code.Substring(0,8))..."
+
+          function Run-Client([string[]]$ClientArgs, [string]$Commands) {
+            $out = $Commands | & $zc @ClientArgs 2>&1 | Out-String
+            return @{ Out = $out; Code = $LASTEXITCODE }
+          }
+
+          # --- прямой режим
+          $h1 = Start-Process $zc -ArgumentList 'host','--listen','127.0.0.1:17722' -PassThru `
+                  -RedirectStandardOutput host1.out -RedirectStandardError host1.err -NoNewWindow
+          Start-Sleep 3
+          $r = Run-Client @('connect','127.0.0.1:17722','-c',$code) "Write-Output ZC-WIN-DIRECT-OK; exit 7`r`n"
+          Write-Host "---- direct output:"; Write-Host $r.Out
+          Write-Host "---- direct exit code: $($r.Code)"
+          Get-Content host1.err -ErrorAction SilentlyContinue | Write-Host
+          Stop-Process -Id $h1.Id -Force
+          if ($r.Out -notmatch 'ZC-WIN-DIRECT-OK') { throw 'direct: no output from remote shell' }
+          if ($r.Code -ne 7) { throw "direct: expected exit code 7, got $($r.Code)" }
+
+          # --- через релей (с токеном, настройки из zc config)
+          $srv = Start-Process $zc -ArgumentList 'server','--bind','127.0.0.1:17777','--token','wintok' -PassThru `
+                  -RedirectStandardOutput srv.out -RedirectStandardError srv.err -NoNewWindow
+          Start-Sleep 2
+          & $zc config --relay 127.0.0.1:17777 --token wintok
+          $h2 = Start-Process $zc -ArgumentList 'host' -PassThru `
+                  -RedirectStandardOutput host2.out -RedirectStandardError host2.err -NoNewWindow
+          Start-Sleep 4
+          $r = Run-Client @('connect',$code) "Write-Output ZC-WIN-RELAY-OK; exit 9`r`n"
+          Write-Host "---- relay output:"; Write-Host $r.Out
+          Write-Host "---- relay exit code: $($r.Code)"
+          Get-Content host2.err -ErrorAction SilentlyContinue | Write-Host
+          Stop-Process -Id $h2.Id -Force
+          Stop-Process -Id $srv.Id -Force
+          if ($r.Out -notmatch 'ZC-WIN-RELAY-OK') { throw 'relay: no output from remote shell' }
+          if ($r.Code -ne 9) { throw "relay: expected exit code 9, got $($r.Code)" }
+          Write-Host 'WINDOWS SMOKE OK'

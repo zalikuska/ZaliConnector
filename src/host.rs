@@ -205,10 +205,17 @@ where
     let pair = native_pty_system().openpty(size(cols, rows))?;
     let mut cmd = match &cfg.shell {
         Some(s) => CommandBuilder::new(s),
+        #[cfg(windows)]
+        None => {
+            let mut c = CommandBuilder::new("powershell.exe");
+            c.arg("-NoLogo");
+            c
+        }
+        #[cfg(not(windows))]
         None => CommandBuilder::new_default_prog(),
     };
     cmd.env("TERM", clean_term(&term));
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = crate::config::home_dir() {
         cmd.cwd(home);
     }
     let mut child = match pair.slave.spawn_command(cmd) {

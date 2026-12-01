@@ -5,7 +5,7 @@ mod proto;
 mod punch;
 mod server;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use clap::Parser;
 use proto::Secret;
 use std::io::Write;
@@ -29,12 +29,12 @@ enum Cmd {
         #[arg(long)]
         no_udp: bool,
     },
-    /// Хост: открывает шелл этой машины тем, кто знает код доступа.
+    /// Хост: открывает шелл этой машины тем, кто знает код доступа. Без флагов — через релей по умолчанию.
     Host {
-        /// Принимать прямые подключения (по умолчанию 0.0.0.0:7722, если не задан --relay)
+        /// Принимать прямые подключения на АДРЕС (по умолчанию 0.0.0.0:7722). Без --relay релей не используется.
         #[arg(short, long, num_args = 0..=1, default_missing_value = "0.0.0.0:7722")]
         listen: Option<String>,
-        /// Подключиться к релею, чтобы клиенты нашли этот хост без проброса портов
+        /// Релей АДРЕС[:ПОРТ] (по умолчанию — настроенный через `zc config`, иначе zc.zalikus.org)
         #[arg(short, long)]
         relay: Option<String>,
         /// Токен релея
@@ -50,11 +50,11 @@ enum Cmd {
         #[arg(long)]
         no_direct: bool,
     },
-    /// Клиент: подключиться к хосту напрямую (ХОСТ[:ПОРТ]) или через релей (--relay).
+    /// Клиент: `zc connect КОД` — через релей по умолчанию, `zc connect ХОСТ[:ПОРТ] -c КОД` — напрямую.
     Connect {
-        /// Прямой режим: ХОСТ[:ПОРТ] или КОД@ХОСТ[:ПОРТ]. С --relay: код доступа.
+        /// КОД доступа (через релей) или ХОСТ[:ПОРТ] / КОД@ХОСТ[:ПОРТ] (напрямую)
         target: Option<String>,
-        /// Подключаться через релей АДРЕС[:ПОРТ]
+        /// Другой релей АДРЕС[:ПОРТ] вместо настроенного по умолчанию
         #[arg(short, long)]
         relay: Option<String>,
         /// Токен релея
@@ -77,6 +77,15 @@ enum Cmd {
         /// Остальные аргументы отдаются ssh как есть (например: -p 2222 -i ~/.ssh/key)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         ssh_args: Vec<String>,
+    },
+    /// Настройки по умолчанию: релей и его токен (хранятся в ~/.config/zc/config).
+    Config {
+        /// Релей по умолчанию (иначе zc.zalikus.org)
+        #[arg(long)]
+        relay: Option<String>,
+        /// Токен релея
+        #[arg(long)]
+        token: Option<String>,
     },
     /// Показать код доступа этого хоста (или создать новый с --new).
     Code {
@@ -112,24 +121,30 @@ async fn real_main() -> Result<i32> {
             Ok(0)
         }
         Cmd::Host { listen, relay, relay_token, stdio, shell, no_direct } => {
-            let listen = match (&listen, &relay, stdio) {
-                (None, None, false) => Some("0.0.0.0:7722".to_string()),
-                _ => listen,
+            let st = config::load_settings();
+            // без флагов — релей по умолчанию; `--listen` отдельно — только прямой режим
+            let relay = match (&listen, &relay, stdio) {
+                (None, None, false) => Some(st.relay_or_default()),
+                _ => relay,
             };
+            let relay_token = relay_token.or(st.token);
             host::run(host::Opts { listen, relay, relay_token, stdio, shell, no_direct }).await?;
             Ok(0)
         }
         Cmd::Connect { target, relay, relay_token, code, no_direct } => {
-            if let Some(relay) = relay {
+            let st = config::load_settings();
+            let is_code = |t: &str| t.starts_with("zc1-") && !t.contains('@');
+            let use_relay = relay.is_some() || target.as_deref().is_none_or(is_code);
+            if use_relay {
+                let relay = relay.unwrap_or_else(|| st.relay_or_default());
+                let token = relay_token.or(st.token);
                 let secret = match code.or(target) {
                     Some(c) => Secret::parse(&c)?,
                     None => ask_code()?,
                 };
-                client::relay(&relay, relay_token.as_deref(), &secret, no_direct).await
+                client::relay(&relay, token.as_deref(), &secret, no_direct).await
             } else {
-                let Some(mut target) = target else {
-                    bail!("укажите хост: zc connect ХОСТ[:ПОРТ] -c КОД   (или --relay, или zc ssh)");
-                };
+                let mut target = target.unwrap();
                 let mut code = code;
                 if let Some((c, addr)) = target.clone().split_once('@') {
                     if c.starts_with("zc1-") {
@@ -145,6 +160,22 @@ async fn real_main() -> Result<i32> {
             }
         }
         Cmd::Ssh { remote_zc, dest, ssh_args } => client::ssh(&dest, &ssh_args, &remote_zc).await,
+        Cmd::Config { relay, token } => {
+            let mut st = config::load_settings();
+            if relay.is_some() || token.is_some() {
+                if relay.is_some() {
+                    st.relay = relay;
+                }
+                if token.is_some() {
+                    st.token = token;
+                }
+                config::save_settings(&st)?;
+                println!("сохранено");
+            }
+            println!("релей: {}{}", st.relay_or_default(), if st.relay.is_none() { " (по умолчанию)" } else { "" });
+            println!("токен: {}", if st.token.is_some() { "задан" } else { "не задан" });
+            Ok(0)
+        }
         Cmd::Code { new } => {
             println!("{}", config::load_or_create_secret(new)?.code());
             Ok(0)

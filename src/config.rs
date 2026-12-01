@@ -34,3 +34,65 @@ pub fn load_or_create_secret(rotate: bool) -> Result<Secret> {
     writeln!(f, "{}", secret.code())?;
     Ok(secret)
 }
+
+// ------------------------------------------------------------- настройки
+
+/// Релей по умолчанию, если ничего не настроено.
+pub const DEFAULT_RELAY: &str = "zc.zalikus.org";
+
+/// Настройки клиента/хоста из ~/.config/zc/config (строки `relay=…`, `token=…`).
+#[derive(Default, Clone)]
+pub struct Settings {
+    pub relay: Option<String>,
+    pub token: Option<String>,
+}
+
+impl Settings {
+    /// Релей, который используется, когда адрес не указан флагом.
+    pub fn relay_or_default(&self) -> String {
+        self.relay.clone().unwrap_or_else(|| DEFAULT_RELAY.to_string())
+    }
+}
+
+fn settings_path() -> PathBuf {
+    dir().join("config")
+}
+
+pub fn load_settings() -> Settings {
+    let mut st = Settings::default();
+    if let Ok(text) = std::fs::read_to_string(settings_path()) {
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                let v = v.trim();
+                if v.is_empty() {
+                    continue;
+                }
+                match k.trim() {
+                    "relay" => st.relay = Some(v.to_string()),
+                    "token" => st.token = Some(v.to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    st
+}
+
+pub fn save_settings(st: &Settings) -> Result<()> {
+    std::fs::create_dir_all(dir())?;
+    let path = settings_path();
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600) // внутри токен
+        .open(&path)
+        .with_context(|| format!("не могу записать {}", path.display()))?;
+    if let Some(r) = &st.relay {
+        writeln!(f, "relay={r}")?;
+    }
+    if let Some(t) = &st.token {
+        writeln!(f, "token={t}")?;
+    }
+    Ok(())
+}

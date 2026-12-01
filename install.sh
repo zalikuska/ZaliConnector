@@ -7,6 +7,7 @@
 #   ZC_REPO         owner/repo: качать с GitHub Releases вместо zc.zalikus.org (например zalikuska/ZaliConnector)
 #   ZC_BASE_URL     любой каталог с zc-<target>.tar.gz (свой хостинг, зеркало)
 #   ZC_VERSION      версия, например v0.1.1 (по умолчанию — последняя)
+#   ZC_RELAY_TOKEN  токен релея: сохранится в ~/.config/zc/config (тогда флаги не нужны)
 #   ZC_INSTALL_DIR  куда ставить (по умолчанию ~/.local/bin, для root — /usr/local/bin)
 set -eu
 
@@ -76,6 +77,9 @@ mkdir -p "$dir"
 install -m 755 "$tmp/zc" "$dir/zc"
 
 say "✓ установлено: $dir/zc ($("$dir/zc" --version))"
+if [ -n "${ZC_RELAY_TOKEN:-}" ]; then
+  "$dir/zc" config --token "$ZC_RELAY_TOKEN" >/dev/null && say "✓ токен релея сохранён"
+fi
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) say "! $dir нет в PATH. Добавьте в ~/.zshrc или ~/.bashrc:"

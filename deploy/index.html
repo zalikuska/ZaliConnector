@@ -38,12 +38,13 @@
   <p class="muted">macOS и Linux, arm64 и x86_64. Ставится в <code>~/.local/bin/zc</code>, контрольная сумма проверяется.</p>
 
   <h2>Использование</h2>
-  <pre>zc host                              # на машине, к которой подключаются: покажет код доступа
-zc connect 192.168.1.20 -c zc1-…     # напрямую
+  <pre>zc host                              # на машине, которую открываете: покажет код доступа
+zc connect zc1-…                     # на клиенте: подключиться по коду
 zc ssh user@server                   # по ssh
-zc server                            # релей на VPS (порт 7777 TCP+UDP)
-zc host --relay vps.example.com      # хост за NAT
-zc connect --relay vps.example.com -c zc1-…</pre>
+zc host --listen                     # без релея: слушать порт 7722
+zc connect 192.168.1.20 -c zc1-…     # напрямую по адресу
+zc server                            # свой релей на VPS (порт 7777 TCP+UDP)</pre>
+  <p class="muted">По умолчанию соединение идёт через релей <code>zc.zalikus.org</code> с попыткой перейти на прямое (пробивка NAT). Токен релея сохраняет установка: <code>ZC_RELAY_TOKEN=… sh</code>, либо позже <code>zc config --token …</code>.</p>
 
   <h2>Скачать вручную</h2>
   <table>

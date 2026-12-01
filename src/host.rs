@@ -76,7 +76,12 @@ pub async fn run(o: Opts) -> Result<()> {
 
     if let Some(relay) = o.relay {
         let relay = with_port(&relay, DEFAULT_RELAY_PORT);
-        eprintln!("  через релей: zc connect --relay {relay} -c {code}");
+        let st = crate::config::load_settings();
+        if relay == with_port(&st.relay_or_default(), DEFAULT_RELAY_PORT) {
+            eprintln!("  через релей: zc connect {code}");
+        } else {
+            eprintln!("  через релей: zc connect --relay {relay} {code}");
+        }
         let cfg = cfg.clone();
         let token = o.relay_token;
         let info = Arc::new(RelayInfo { addr: relay.clone(), direct: !o.no_direct });

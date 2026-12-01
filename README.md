@@ -21,20 +21,32 @@ curl -fsSL https://zc.zalikus.org/install.sh | sh
 | `zc connect`, `zc ssh` | **клиент** — машина, с которой подключаются |
 | `zc server` | **сервер** (релей) — точка встречи, если у хоста нет белого IP |
 
-## Быстрый старт
+## Быстрый старт (через релей по умолчанию)
 
-**На хосте:**
+Один раз на каждой машине: установка с токеном релея (он сохранится в `~/.config/zc/config`):
 
 ```bash
-zc host
+curl -fsSL https://zc.zalikus.org/install.sh | ZC_RELAY_TOKEN=ваш_токен sh
 ```
 
-Покажет код доступа (`zc1-xxxxxxxx-…`, 160 бит, хранится в `~/.config/zc/secret`) и готовые команды подключения.
-Повторно показать код: `zc code`, выпустить новый: `zc code --new`.
-
-**С клиента, напрямую:**
+Дальше флаги не нужны:
 
 ```bash
+zc host                       # на машине, которую открываете: покажет код доступа
+zc connect zc1-xxxxxxxx-…     # на клиенте
+```
+
+Хост сам подключается к релею (`zc.zalikus.org`) наружу, порты на роутере открывать не нужно;
+клиент приходит туда же, и `zc` пробует перейти на прямое соединение (см. ниже).
+Код доступа (`zc1-…`, 160 бит, хранится в `~/.config/zc/secret`) повторно показывает `zc code`, новый — `zc code --new`.
+
+Другой релей: `zc config --relay my.server.org` (один раз) или `--relay` в команде.
+Токен позже: `zc config --token …`. Посмотреть настройки: `zc config`.
+
+**Напрямую, без релея** (у хоста есть доступный адрес: белый IP, проброшенный порт или одна сеть):
+
+```bash
+zc host --listen                            # слушает 0.0.0.0:7722, релей не используется
 zc connect 192.168.1.20 -c zc1-…            # порт по умолчанию 7722
 zc connect zc1-…@192.168.1.20               # то же, код в адресе
 ```
@@ -55,10 +67,12 @@ zc ssh --remote-zc /opt/bin/zc user@server  # если zc не в PATH на се
 ```bash
 # на VPS с белым IP (открыть порт 7777 по TCP и по UDP)
 zc server
-# на хосте
-zc host --relay vps.example.com
-# на клиенте
-zc connect --relay vps.example.com -c zc1-…
+# на хосте и клиенте (после zc config --relay vps.example.com --token …)
+zc host
+zc connect zc1-…
+# или без настройки, флагами:
+zc host --relay vps.example.com --relay-token …
+zc connect --relay vps.example.com --relay-token … zc1-…
 ```
 
 Хост сам подключается к релею наружу, клиент приходит туда же, релей их сводит.

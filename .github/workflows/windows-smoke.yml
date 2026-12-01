@@ -67,3 +67,24 @@ jobs:
           if ($r.Out -notmatch 'ZC-WIN-RELAY-OK') { throw 'relay: no output from remote shell' }
           if ($r.Code -ne 9) { throw "relay: expected exit code 9, got $($r.Code)" }
           Write-Host 'WINDOWS SMOKE OK'
+
+  # Ручной запуск после выкладки на сервер: ровно та строка, которую выполняют пользователи.
+  install:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: One-liner install from zc.zalikus.org
+        shell: powershell   # Windows PowerShell 5.1, как у большинства пользователей
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:ZC_RELAY_TOKEN = 'ci-token'
+          $env:APPDATA = "$env:RUNNER_TEMP\appdata"
+          irm https://zc.zalikus.org/install.ps1 | iex
+          $zc = Join-Path $env:LOCALAPPDATA 'zc\bin\zc.exe'
+          & $zc --version
+          & $zc config
+          if (($env:Path -split ';') -notcontains (Split-Path $zc)) { throw 'PATH not updated in session' }
+          $up = [Environment]::GetEnvironmentVariable('Path','User')
+          if ($up -notmatch [regex]::Escape((Split-Path $zc))) { throw 'user PATH not updated' }
+          Write-Host 'INSTALL OK'

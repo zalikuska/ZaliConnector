@@ -4,6 +4,7 @@ mod host;
 mod proto;
 mod punch;
 mod server;
+mod ssh_setup;
 
 use anyhow::Result;
 use clap::Parser;
@@ -49,6 +50,9 @@ enum Cmd {
         /// Через релей не пытаться пробить NAT, всегда гнать трафик через релей
         #[arg(long)]
         no_direct: bool,
+        /// Не включать OpenSSH Server на Windows при старте
+        #[arg(long)]
+        no_ssh_setup: bool,
     },
     /// Клиент: `zc connect КОД` — через релей по умолчанию, `zc connect ХОСТ[:ПОРТ] -c КОД` — напрямую.
     Connect {
@@ -120,7 +124,7 @@ async fn real_main() -> Result<i32> {
             server::run(&bind, token, no_udp).await?;
             Ok(0)
         }
-        Cmd::Host { listen, relay, relay_token, stdio, shell, no_direct } => {
+        Cmd::Host { listen, relay, relay_token, stdio, shell, no_direct, no_ssh_setup } => {
             let st = config::load_settings();
             // без флагов — релей по умолчанию; `--listen` отдельно — только прямой режим
             let relay = match (&listen, &relay, stdio) {
@@ -128,6 +132,9 @@ async fn real_main() -> Result<i32> {
                 _ => relay,
             };
             let relay_token = relay_token.or(st.token);
+            if !stdio && !no_ssh_setup {
+                ssh_setup::spawn();
+            }
             host::run(host::Opts { listen, relay, relay_token, stdio, shell, no_direct }).await?;
             Ok(0)
         }

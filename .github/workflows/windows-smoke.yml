@@ -21,6 +21,11 @@ jobs:
           save-if: false
       - name: Build
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: ssh_setup.ps1 parses
+        shell: pwsh
+        run: |
+          $null = [scriptblock]::Create((Get-Content src/ssh_setup.ps1 -Raw))
+          Write-Host 'ssh_setup.ps1 OK'
       - name: Smoke test
         shell: pwsh
         run: |
@@ -50,6 +55,7 @@ jobs:
 
           # --- прямой режим
           $env:ZC_DEBUG = '1'
+          $env:ZC_NO_SSH_SETUP = '1'   # на раннере не трогаем sshd
           $env:ZC_NO_AUTO_DSR = '1'   # клиент молчит на ESC[6n: хост обязан ответить сам
           $h1 = Start-Process $zc -ArgumentList 'host','--listen','127.0.0.1:17722' -PassThru `
                   -RedirectStandardOutput host1.out -RedirectStandardError host1.err -NoNewWindow

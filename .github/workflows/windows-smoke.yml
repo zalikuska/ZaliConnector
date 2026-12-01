@@ -43,6 +43,7 @@ jobs:
 
           # --- прямой режим
           $env:ZC_DEBUG = '1'
+          $env:ZC_NO_AUTO_DSR = '1'   # клиент молчит на ESC[6n: хост обязан ответить сам
           $h1 = Start-Process $zc -ArgumentList 'host','--listen','127.0.0.1:17722' -PassThru `
                   -RedirectStandardOutput host1.out -RedirectStandardError host1.err -NoNewWindow
           Start-Sleep 3

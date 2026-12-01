@@ -218,7 +218,7 @@ where
     let raw = RawMode::enable();
     // Без настоящего терминала (скрипты, CI) на запрос позиции курсора `ESC[6n` отвечать некому,
     // а Windows ConPTY на хосте без ответа не стартует шелл. Отвечаем сами.
-    let stdin_is_tty = std::io::stdin().is_terminal();
+    let stdin_is_tty = std::io::stdin().is_terminal() || std::env::var_os("ZC_NO_AUTO_DSR").is_some();
 
     // сеть → канал (чтение кадров не отменяемо, поэтому в задаче)
     let (net_tx, mut net_rx) = mpsc::channel::<Msg>(64);

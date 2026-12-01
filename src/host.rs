@@ -251,6 +251,7 @@ where
     });
     // канал → PTY
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(64);
+    let dsr_tx = in_tx.clone();
     std::thread::spawn(move || {
         while let Some(d) = in_rx.blocking_recv() {
             if pty_writer.write_all(&d).and_then(|_| pty_writer.flush()).is_err() {
@@ -294,10 +295,14 @@ where
 
     // PTY → сеть
     let mut failed = false;
+    // Windows ConPTY при старте спрашивает позицию курсора (ESC[6n) и без ответа не запускает шелл.
+    // Отвечаем сами и не пересылаем запрос клиенту: так работает в любом терминале, даже без поддержки DSR.
+    let mut dsr_pending = cfg!(windows);
     let code = 'main: loop {
         tokio::select! {
             chunk = out_rx.recv() => match chunk {
                 Some(c) => {
+                    let c = answer_first_dsr(c, &mut dsr_pending, &dsr_tx).await;
                     for part in c.chunks(MAX_CHUNK) {
                         if send(&mut w, &crypto, &Msg::Data(part.to_vec())).await.is_err() {
                             failed = true;
@@ -311,6 +316,7 @@ where
                 let code = c.unwrap_or(0);
                 // забираем остаток вывода
                 while let Ok(Some(c)) = timeout(Duration::from_millis(200), out_rx.recv()).await {
+                    let c = answer_first_dsr(c, &mut dsr_pending, &dsr_tx).await;
                     for part in c.chunks(MAX_CHUNK) {
                         if send(&mut w, &crypto, &Msg::Data(part.to_vec())).await.is_err() {
                             failed = true;
@@ -329,4 +335,18 @@ where
     }
     net_task.abort();
     Ok(())
+}
+
+/// Если в выводе шелла есть запрос позиции курсора `ESC[6n` (пока `pending`), отвечает на него
+/// фиксированной позицией 1;1 прямо в PTY и вырезает запрос из потока для клиента.
+async fn answer_first_dsr(mut chunk: Vec<u8>, pending: &mut bool, tx: &mpsc::Sender<Vec<u8>>) -> Vec<u8> {
+    const Q: &[u8] = b"\x1b[6n";
+    if *pending {
+        if let Some(pos) = chunk.windows(Q.len()).position(|w| w == Q) {
+            chunk.drain(pos..pos + Q.len());
+            *pending = false;
+            let _ = tx.send(b"\x1b[1;1R".to_vec()).await;
+        }
+    }
+    chunk
 }

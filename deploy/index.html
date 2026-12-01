@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZaliConnector</title>
+<meta name="description" content="ZaliConnector (zc) — терминальный доступ к другому компьютеру: напрямую, через релей с пробивкой NAT, по ssh.">
+<style>
+  :root { --bg:#fff; --fg:#1b1f24; --muted:#5b6570; --card:#f3f5f7; --line:#dde2e7; --accent:#2457d6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1318; --fg:#e6e9ed; --muted:#9aa5b1; --card:#171d24; --line:#2a323c; --accent:#7aa2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:44rem; margin:0 auto; padding:3rem 1rem 4rem; }
+  h1 { font-size:2rem; margin:0 0 .25rem; }
+  h1 span { color:var(--muted); font-weight:400; }
+  p.lead { color:var(--muted); margin:.25rem 0 2rem; }
+  h2 { font-size:1.1rem; margin:2.2rem 0 .6rem; }
+  pre { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.8rem 1rem; overflow-x:auto; margin:.5rem 0; font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }
+  code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.92em; }
+  button { font:inherit; font-size:.85rem; margin:.2rem 0 0; padding:.3rem .7rem; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  table { border-collapse:collapse; width:100%; font-size:.95rem; }
+  td, th { text-align:left; padding:.4rem .6rem; border-bottom:1px solid var(--line); }
+  a { color:var(--accent); }
+  .muted { color:var(--muted); font-size:.9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ZaliConnector <span>zc</span></h1>
+  <p class="lead">Терминальный доступ к другому компьютеру: напрямую, через релей с пробивкой NAT или по ssh. Один бинарник, без компиляции.</p>
+
+  <h2>Установка</h2>
+  <pre id="cmd">curl -fsSL https://zc.zalikus.org/install.sh | sh</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmd').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">macOS и Linux, arm64 и x86_64. Ставится в <code>~/.local/bin/zc</code>, контрольная сумма проверяется.</p>
+
+  <h2>Использование</h2>
+  <pre>zc host                              # на машине, к которой подключаются: покажет код доступа
+zc connect 192.168.1.20 -c zc1-…     # напрямую
+zc ssh user@server                   # по ssh
+zc server                            # релей на VPS (порт 7777 TCP+UDP)
+zc host --relay vps.example.com      # хост за NAT
+zc connect --relay vps.example.com -c zc1-…</pre>
+
+  <h2>Скачать вручную</h2>
+  <table>
+    <tr><th>Платформа</th><th>Файл</th></tr>
+    <tr><td>macOS, Apple Silicon</td><td><a href="latest/zc-aarch64-apple-darwin.tar.gz">zc-aarch64-apple-darwin.tar.gz</a></td></tr>
+    <tr><td>macOS, Intel</td><td><a href="latest/zc-x86_64-apple-darwin.tar.gz">zc-x86_64-apple-darwin.tar.gz</a></td></tr>
+    <tr><td>Linux, x86_64</td><td><a href="latest/zc-x86_64-unknown-linux-musl.tar.gz">zc-x86_64-unknown-linux-musl.tar.gz</a></td></tr>
+    <tr><td>Linux, arm64</td><td><a href="latest/zc-aarch64-unknown-linux-musl.tar.gz">zc-aarch64-unknown-linux-musl.tar.gz</a></td></tr>
+  </table>
+  <p class="muted">Рядом с каждым архивом лежит <code>.sha256</code>. Скрипт установки: <a href="install.sh">install.sh</a>. Исходники: <a href="https://github.com/zalikuska/zc">github.com/zalikuska/zc</a>.</p>
+</main>
+</body>
+</html>

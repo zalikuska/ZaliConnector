@@ -51,7 +51,7 @@ pub async fn run(bind: &str, token: Option<String>, no_udp: bool) -> Result<()> 
     let listener = TcpListener::bind(bind)
         .await
         .with_context(|| format!("не могу занять {bind}"))?;
-    eprintln!("zc relay слушает на {bind}{}", if token.is_some() { " (нужен токен)" } else { "" });
+    eprintln!("ZaliConnector: relay слушает на {bind}{}", if token.is_some() { " (нужен токен)" } else { "" });
     if !no_udp {
         // «STUN»: говорит каждому его внешний UDP-адрес — нужно для прямого соединения
         let udp = UdpSocket::bind(bind)

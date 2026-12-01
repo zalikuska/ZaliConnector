@@ -1,4 +1,4 @@
-# zc
+# ZaliConnector (`zc`)
 
 Терминальная утилита для прямого доступа к шеллу другого компьютера: напрямую по TCP,
 через релей (если хост за NAT) или поверх SSH. Один бинарник на Rust (~1.6 МБ), macOS и Linux.
@@ -6,11 +6,12 @@
 ## Установка (одна строка, без компиляции)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zalikuska/zc/main/install.sh | sh
+curl -fsSL https://zc.zalikus.org/install.sh | sh
 ```
 
 Скрипт скачивает готовый бинарник под вашу ОС и архитектуру в `~/.local/bin/zc`.
-Бинарники собирает GitHub Actions при выпуске релиза (`git tag v0.1.0 && git push --tags`).
+Бинарники собирает GitHub Actions при выпуске релиза (`git tag v0.1.1 && git push --tags`), `deploy/deploy.sh` выкладывает их на zc.zalikus.org.
+Запасной источник: `curl -fsSL https://raw.githubusercontent.com/zalikuska/zc/main/install.sh | ZC_REPO=zalikuska/zc sh`.
 
 ## Роли
 

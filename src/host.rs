@@ -46,7 +46,7 @@ pub async fn run(o: Opts) -> Result<()> {
     }
 
     let code = secret.code();
-    eprintln!("zc host запущен\n  код доступа: {code}");
+    eprintln!("ZaliConnector: host запущен\n  код доступа: {code}");
 
     if let Some(addr) = &o.listen {
         let l = TcpListener::bind(addr)

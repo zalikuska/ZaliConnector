@@ -1,16 +1,16 @@
 #!/bin/sh
-# Установка zc одной строкой, без компиляции: скачивает готовый бинарник.
+# Установка ZaliConnector (zc) одной строкой, без компиляции: скачивает готовый бинарник.
 #
-#   curl -fsSL https://raw.githubusercontent.com/zalikuska/zc/main/install.sh | sh
+#   curl -fsSL https://zc.zalikus.org/install.sh | sh
 #
 # Переменные:
-#   ZC_REPO         owner/repo на GitHub (по умолчанию zalikuska/zc; для форка укажите свой)
-#   ZC_BASE_URL     каталог с zc-<target>.tar.gz (вместо GitHub Releases)
-#   ZC_VERSION      тег релиза, например v0.1.0 (по умолчанию — последний)
+#   ZC_REPO         owner/repo: качать с GitHub Releases вместо zc.zalikus.org (например zalikuska/zc)
+#   ZC_BASE_URL     любой каталог с zc-<target>.tar.gz (свой хостинг, зеркало)
+#   ZC_VERSION      версия, например v0.1.1 (по умолчанию — последняя)
 #   ZC_INSTALL_DIR  куда ставить (по умолчанию ~/.local/bin, для root — /usr/local/bin)
 set -eu
 
-REPO="${ZC_REPO:-zalikuska/zc}"
+REPO="${ZC_REPO:-}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'zc install: %s\n' "$*" >&2; exit 1; }
@@ -30,10 +30,14 @@ target="$arch-$os"
 
 if [ -n "${ZC_BASE_URL:-}" ]; then
   base="$ZC_BASE_URL"
-elif [ -n "${ZC_VERSION:-}" ]; then
-  base="https://github.com/$REPO/releases/download/$ZC_VERSION"
+elif [ -n "$REPO" ]; then
+  if [ -n "${ZC_VERSION:-}" ]; then
+    base="https://github.com/$REPO/releases/download/$ZC_VERSION"
+  else
+    base="https://github.com/$REPO/releases/latest/download"
+  fi
 else
-  base="https://github.com/$REPO/releases/latest/download"
+  base="https://zc.zalikus.org/${ZC_VERSION:-latest}"
 fi
 
 if [ -n "${ZC_INSTALL_DIR:-}" ]; then
@@ -47,7 +51,7 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-say "→ скачиваю zc-$target"
+say "→ ZaliConnector: скачиваю zc-$target"
 if command -v curl >/dev/null 2>&1; then
   fetch() { curl -fsSL "$1" -o "$2"; }
 elif command -v wget >/dev/null 2>&1; then

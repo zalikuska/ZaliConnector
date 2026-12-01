@@ -1,0 +1,21 @@
+[Unit]
+Description=ZaliConnector relay (zc server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# токен лежит в /etc/zc/relay.env: ZC_RELAY_TOKEN=...
+EnvironmentFile=/etc/zc/relay.env
+ExecStart=/usr/local/bin/zc server --bind 0.0.0.0:7777
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

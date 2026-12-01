@@ -22,7 +22,7 @@ $env:ZC_RELAY_TOKEN = 'ваш_токен'; irm https://zc.zalikus.org/install.ps
 Ограничение: `zc ssh` рассчитан на Unix-сервер на другой стороне; на Windows-клиенте он работает с OpenSSH из Windows 10+.
 
 Скрипт `install.sh` скачивает готовый бинарник под вашу ОС и архитектуру в `~/.local/bin/zc`.
-Бинарники собирает GitHub Actions при выпуске релиза (`git tag v0.1.1 && git push --tags`), `deploy/deploy.sh` выкладывает их на zc.zalikus.org.
+Выпуск: `git tag vX.Y.Z && git push --tags` (GitHub Actions собирает Linux и Windows с общим кешем), затем `deploy/release-macos.sh vX.Y.Z` (macOS собирается локально и дозагружается в релиз), затем `deploy/deploy.sh vX.Y.Z` выкладывает всё на zc.zalikus.org.
 Запасной источник: `curl -fsSL https://raw.githubusercontent.com/zalikuska/ZaliConnector/main/install.sh | ZC_REPO=zalikuska/ZaliConnector sh`.
 
 ## Роли

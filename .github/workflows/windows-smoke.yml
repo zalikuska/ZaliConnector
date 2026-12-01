@@ -12,13 +12,20 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+      - name: Rust target
+        run: rustup target add x86_64-pc-windows-msvc
+      - name: Cache (общий с release.yml)
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: x86_64-pc-windows-msvc
+          save-if: false
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
       - name: Smoke test
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zc = "$PWD\target\release\zc.exe"
+          $zc = "$PWD\target\x86_64-pc-windows-msvc\release\zc.exe"
           & $zc --version
           $env:XDG_CONFIG_HOME = "$env:RUNNER_TEMP\zccfg"
           $code = (& $zc code).Trim()

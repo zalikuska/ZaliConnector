@@ -3,6 +3,7 @@
 #
 #   deploy/deploy.sh [версия]         # версия по умолчанию — последний релиз; сервер: ssh-алиас zm
 #   SERVER=zm WEBROOT=/var/www/zc deploy/deploy.sh v0.1.1
+#   SSH_OPTS="-o BindAddress=$(ipconfig getifaddr en0)" deploy/deploy.sh   # если VPN уводит ssh не туда
 #
 # На сервере раскладывает так:
 #   $WEBROOT/install.sh, index.html
@@ -12,6 +13,8 @@ set -euo pipefail
 
 SERVER="${SERVER:-zm}"
 WEBROOT="${WEBROOT:-/var/www/zc}"
+SSH_OPTS="${SSH_OPTS:-}"
+SSH="ssh $SSH_OPTS"
 REPO="${REPO:-zalikuska/zc}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
@@ -36,9 +39,9 @@ echo "✓ суммы сошлись"
 
 cp "$ROOT/install.sh" "$HERE/index.html" "$tmp/"
 
-ssh "$SERVER" "mkdir -p '$WEBROOT/$VERSION' '$WEBROOT/latest'"
-rsync -a "$tmp/$VERSION/" "$SERVER:$WEBROOT/$VERSION/"
-rsync -a --delete "$tmp/$VERSION/" "$SERVER:$WEBROOT/latest/"
-rsync -a "$tmp/install.sh" "$tmp/index.html" "$SERVER:$WEBROOT/"
-ssh "$SERVER" "chmod -R a+rX '$WEBROOT'"
+$SSH "$SERVER" "mkdir -p '$WEBROOT/$VERSION' '$WEBROOT/latest'"
+rsync -a -e "$SSH" "$tmp/$VERSION/" "$SERVER:$WEBROOT/$VERSION/"
+rsync -a -e "$SSH" --delete "$tmp/$VERSION/" "$SERVER:$WEBROOT/latest/"
+rsync -a -e "$SSH" "$tmp/install.sh" "$tmp/index.html" "$SERVER:$WEBROOT/"
+$SSH "$SERVER" "chown -R root:root '$WEBROOT' && chmod -R a+rX '$WEBROOT'"
 echo "✓ выложено. Проверка: curl -fsSL https://zc.zalikus.org/install.sh | sh"

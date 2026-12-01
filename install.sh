@@ -4,7 +4,7 @@
 #   curl -fsSL https://zc.zalikus.org/install.sh | sh
 #
 # Переменные:
-#   ZC_REPO         owner/repo: качать с GitHub Releases вместо zc.zalikus.org (например zalikuska/zc)
+#   ZC_REPO         owner/repo: качать с GitHub Releases вместо zc.zalikus.org (например zalikuska/ZaliConnector)
 #   ZC_BASE_URL     любой каталог с zc-<target>.tar.gz (свой хостинг, зеркало)
 #   ZC_VERSION      версия, например v0.1.1 (по умолчанию — последняя)
 #   ZC_INSTALL_DIR  куда ставить (по умолчанию ~/.local/bin, для root — /usr/local/bin)

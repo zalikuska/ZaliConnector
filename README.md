@@ -11,7 +11,7 @@ curl -fsSL https://zc.zalikus.org/install.sh | sh
 
 Скрипт скачивает готовый бинарник под вашу ОС и архитектуру в `~/.local/bin/zc`.
 Бинарники собирает GitHub Actions при выпуске релиза (`git tag v0.1.1 && git push --tags`), `deploy/deploy.sh` выкладывает их на zc.zalikus.org.
-Запасной источник: `curl -fsSL https://raw.githubusercontent.com/zalikuska/zc/main/install.sh | ZC_REPO=zalikuska/zc sh`.
+Запасной источник: `curl -fsSL https://raw.githubusercontent.com/zalikuska/ZaliConnector/main/install.sh | ZC_REPO=zalikuska/ZaliConnector sh`.
 
 ## Роли
 

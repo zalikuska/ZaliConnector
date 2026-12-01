@@ -15,7 +15,7 @@ SERVER="${SERVER:-zm}"
 WEBROOT="${WEBROOT:-/var/www/zc}"
 SSH_OPTS="${SSH_OPTS:-}"
 SSH="ssh $SSH_OPTS"
-REPO="${REPO:-zalikuska/zc}"
+REPO="${REPO:-zalikuska/ZaliConnector}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
 

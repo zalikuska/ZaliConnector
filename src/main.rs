@@ -1,3 +1,4 @@
+mod authkey;
 mod client;
 mod config;
 mod host;
@@ -5,8 +6,9 @@ mod proto;
 mod punch;
 mod server;
 mod ssh_setup;
+mod tunnel;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use proto::Secret;
 use std::io::Write;
@@ -53,6 +55,9 @@ enum Cmd {
         /// Не включать OpenSSH Server на Windows при старте
         #[arg(long)]
         no_ssh_setup: bool,
+        /// Публичный ssh-ключ, который добавить в authorized_keys этой машины (или ZC_SSH_KEY)
+        #[arg(long, env = "ZC_SSH_KEY")]
+        ssh_key: Option<String>,
     },
     /// Клиент: `zc connect КОД` — через релей по умолчанию, `zc connect ХОСТ[:ПОРТ] -c КОД` — напрямую.
     Connect {
@@ -70,6 +75,17 @@ enum Cmd {
         /// Через релей не пытаться пробить NAT, всегда гнать трафик через релей
         #[arg(long)]
         no_direct: bool,
+        /// Проброс порта вместо шелла: ЛОКАЛЬНЫЙ:ПОРТ_НА_ХОСТЕ (можно несколько), напр. -L 2222:22
+        #[arg(short = 'L', long = "forward", value_name = "ЛОКАЛЬНЫЙ:УДАЛЁННЫЙ")]
+        forward: Vec<String>,
+    },
+    /// Разрешить вход по ssh-ключу: добавляет публичный ключ в authorized_keys этой машины.
+    Authorize {
+        /// Публичный ключ целиком (строка из ~/.ssh/id_ed25519.pub)
+        key: Option<String>,
+        /// Или файл с публичным ключом (можно несколько строк)
+        #[arg(short, long)]
+        file: Option<String>,
     },
     /// Клиент через ssh: запускает `zc host --stdio` на удалённой машине (нужен zc и там).
     Ssh {
@@ -124,7 +140,13 @@ async fn real_main() -> Result<i32> {
             server::run(&bind, token, no_udp).await?;
             Ok(0)
         }
-        Cmd::Host { listen, relay, relay_token, stdio, shell, no_direct, no_ssh_setup } => {
+        Cmd::Host { listen, relay, relay_token, stdio, shell, no_direct, no_ssh_setup, ssh_key } => {
+            if let (Some(k), false) = (&ssh_key, stdio) {
+                match authkey::add(k) {
+                    Ok((p, n)) => eprintln!("ZaliConnector: ssh-ключ {} ({})", if n > 0 { "добавлен" } else { "уже был" }, p.display()),
+                    Err(e) => eprintln!("ZaliConnector: ssh-ключ не добавлен: {e:#}"),
+                }
+            }
             let st = config::load_settings();
             // без флагов — релей по умолчанию; `--listen` отдельно — только прямой режим
             let relay = match (&listen, &relay, stdio) {
@@ -138,7 +160,8 @@ async fn real_main() -> Result<i32> {
             host::run(host::Opts { listen, relay, relay_token, stdio, shell, no_direct }).await?;
             Ok(0)
         }
-        Cmd::Connect { target, relay, relay_token, code, no_direct } => {
+        Cmd::Connect { target, relay, relay_token, code, no_direct, forward } => {
+            let fwd = forward.iter().map(|f| tunnel::parse_forward(f)).collect::<Result<Vec<_>>>()?;
             let st = config::load_settings();
             let is_code = |t: &str| t.starts_with("zc1-") && !t.contains('@');
             let use_relay = relay.is_some() || target.as_deref().is_none_or(is_code);
@@ -149,7 +172,7 @@ async fn real_main() -> Result<i32> {
                     Some(c) => Secret::parse(&c)?,
                     None => ask_code()?,
                 };
-                client::relay(&relay, token.as_deref(), &secret, no_direct).await
+                client::relay(&relay, token.as_deref(), &secret, no_direct, &fwd).await
             } else {
                 let mut target = target.unwrap();
                 let mut code = code;
@@ -163,8 +186,28 @@ async fn real_main() -> Result<i32> {
                     Some(c) => Secret::parse(&c)?,
                     None => ask_code()?,
                 };
-                client::direct(&target, &secret).await
+                client::direct(&target, &secret, &fwd).await
             }
+        }
+        Cmd::Authorize { key, file } => {
+            let text = match (key, file) {
+                (Some(k), None) => k,
+                (None, Some(f)) => std::fs::read_to_string(&f).with_context(|| format!("не могу прочитать {f}"))?,
+                (None, None) if !std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
+                    let mut t = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)?;
+                    t
+                }
+                (None, None) => anyhow::bail!("укажите ключ: zc authorize \"ssh-ed25519 AAAA…\" или zc authorize -f ~/.ssh/id_ed25519.pub"),
+                (Some(_), Some(_)) => anyhow::bail!("нужно что-то одно: ключ или --file"),
+            };
+            let (p, n) = authkey::add(&text)?;
+            if n > 0 {
+                println!("добавлено ключей: {n} → {}", p.display());
+            } else {
+                println!("такой ключ уже есть → {}", p.display());
+            }
+            Ok(0)
         }
         Cmd::Ssh { remote_zc, dest, ssh_args } => client::ssh(&dest, &ssh_args, &remote_zc).await,
         Cmd::Config { relay, token } => {

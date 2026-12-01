@@ -1,6 +1,6 @@
 [package]
 name = "zc"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 description = "ZaliConnector (zc) — терминальный доступ к другому компьютеру: напрямую, через релей с пробивкой NAT, по ssh"
 

@@ -1,5 +1,5 @@
-# ZaliConnector: включить OpenSSH Server. Сначала штатный пакет Windows, при неудаче -
-# офлайн-установщик с сервера zc. Коды выхода: 0 готово, 2 нужны права администратора, 1 ошибка.
+# ZaliConnector: enable OpenSSH Server. First the built-in Windows package, if that fails -
+# the offline installer from the zc server. Exit codes: 0 ok, 2 administrator rights needed, 1 error.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
@@ -9,16 +9,19 @@ function Get-Sshd { Get-Service -Name sshd -ErrorAction SilentlyContinue }
 
 function Enable-Sshd {
     Set-Service -Name sshd -StartupType Automatic
-    if ((Get-Sshd).Status -ne 'Running') { Start-Service sshd }
-    try {
-        if (-not (Get-NetFirewallRule -Name 'zc-sshd-in' -ErrorAction SilentlyContinue)) {
-            $any = Get-NetFirewallRule -DisplayName 'OpenSSH*' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' }
-            if (-not $any) {
-                New-NetFirewallRule -Name 'zc-sshd-in' -DisplayName 'OpenSSH Server (zc)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow | Out-Null
-                Say 'firewall rule added: TCP 22'
-            }
+    if ((Get-Sshd).Status -ne 'Running') { Start-Service sshd }   # first start creates sshd_config
+    # sshd listens on localhost only: it is reachable through the zc tunnel (zc connect CODE -L 2222:22),
+    # and not from the network, so no brute-force on port 22.
+    $cfg = Join-Path $env:ProgramData 'ssh\sshd_config'
+    if (Test-Path $cfg) {
+        $text = [IO.File]::ReadAllText($cfg)
+        if ($text -notmatch '(?im)^\s*ListenAddress\s') {
+            $text = "# zc: reachable only through the zc tunnel (remove this line for LAN access)`r`nListenAddress 127.0.0.1`r`n" + $text
+            [IO.File]::WriteAllText($cfg, $text, (New-Object Text.UTF8Encoding $false))
+            Restart-Service sshd
+            Say 'sshd listens on 127.0.0.1 only (use: zc connect CODE -L 2222:22)'
         }
-    } catch { Say "firewall: $($_.Exception.Message)" }
+    } else { Say 'sshd_config not found, left default (listens on all addresses)' }
 }
 
 $svc = Get-Sshd
@@ -59,7 +62,7 @@ try {
     }
     if (-not $svc) { throw 'sshd service was not installed' }
     Enable-Sshd
-    Say 'sshd is running (port 22)'
+    Say 'sshd is running'
     exit 0
 } catch {
     Say "failed: $($_.Exception.Message)"

@@ -4,6 +4,7 @@
 #   $env:ZC_RELAY_TOKEN = 'your-token'; irm https://zc.zalikus.org/install.ps1 | iex
 #
 # Variables:
+#   ZC_SSH_KEY       your public ssh key (one line): added to authorized_keys (admins: run PowerShell as Administrator)
 #   ZC_RELAY_TOKEN   relay token: saved to %APPDATA%\zc\config (then no flags are needed)
 #   ZC_REPO          owner/repo: download from GitHub Releases instead of zc.zalikus.org
 #   ZC_BASE_URL      any directory with zc-x86_64-pc-windows-msvc.zip (own mirror)
@@ -74,6 +75,10 @@
         if ($env:ZC_RELAY_TOKEN) {
             & $exe config --token $env:ZC_RELAY_TOKEN | Out-Null
             Write-Host 'OK relay token saved'
+        }
+
+        if ($env:ZC_SSH_KEY) {
+            try { & $exe authorize $env:ZC_SSH_KEY } catch { Write-Host "! ssh key not added: $($_.Exception.Message)" }
         }
 
         Write-Host ''

@@ -197,8 +197,10 @@ where
     let hello = timeout(Duration::from_secs(15), recv(&mut r, &crypto))
         .await
         .context("клиент не прислал hello")??;
-    let Some(Msg::Hello { cols, rows, term }) = hello else {
-        bail!("ожидался hello");
+    let (cols, rows, term) = match hello {
+        Some(Msg::Hello { cols, rows, term }) => (cols, rows, term),
+        Some(Msg::Forward) => return crate::tunnel::serve(r, w, crypto).await, // проброс портов, без шелла
+        _ => bail!("ожидался hello"),
     };
 
     let size = |cols: u16, rows: u16| PtySize { rows: rows.max(1), cols: cols.max(1), pixel_width: 0, pixel_height: 0 };

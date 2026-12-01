@@ -80,6 +80,27 @@ jobs:
           Stop-Process -Id $srv.Id -Force
           if ($r.Out -notmatch 'ZC-WIN-RELAY-OK') { throw 'relay: no output from remote shell' }
           if ($r.Code -ne 9) { throw "relay: expected exit code 9, got $($r.Code)" }
+          # --- проброс портов (zc connect -L): эхо-сервер на «хосте» → туннель → клиентский порт
+          $echo = Start-Job { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 19022); $l.Start()
+            while ($true) { $c = $l.AcceptTcpClient(); $st = $c.GetStream(); $b = New-Object byte[] 4096
+              $n = $st.Read($b, 0, 4096); if ($n -gt 0) { $st.Write($b, 0, $n) }; $c.Close() } }
+          $h3 = Start-Process $zc -ArgumentList 'host','--listen','127.0.0.1:17723' -PassThru `
+                  -RedirectStandardOutput host3.out -RedirectStandardError host3.err -NoNewWindow
+          Start-Sleep 3
+          $cl = Start-Process $zc -ArgumentList 'connect','127.0.0.1:17723','-c',$code,'-L','19023:19022' -PassThru `
+                  -RedirectStandardOutput fwd.out -RedirectStandardError fwd.err -NoNewWindow
+          Start-Sleep 4
+          $got = ''
+          try {
+            $t = [Net.Sockets.TcpClient]::new('127.0.0.1', 19023); $st = $t.GetStream(); $st.ReadTimeout = 10000
+            $msg = [Text.Encoding]::ASCII.GetBytes('zc-tunnel-ok'); $st.Write($msg, 0, $msg.Length)
+            $b = New-Object byte[] 64; $n = $st.Read($b, 0, 64); $got = [Text.Encoding]::ASCII.GetString($b, 0, $n); $t.Close()
+          } catch { Write-Host "tunnel error: $($_.Exception.Message)" }
+          Write-Host '---- tunnel client stderr:'; Get-Content fwd.err -ErrorAction SilentlyContinue | Write-Host
+          Write-Host '---- tunnel host stderr:'; Get-Content host3.err -ErrorAction SilentlyContinue | Write-Host
+          Stop-Process -Id $cl.Id, $h3.Id -Force -ErrorAction SilentlyContinue
+          Stop-Job $echo -ErrorAction SilentlyContinue
+          if ($got -ne 'zc-tunnel-ok') { throw "tunnel: expected echo, got '$got'" }
           Write-Host 'WINDOWS SMOKE OK'
 
   # Ручной запуск после выкладки на сервер: ровно та строка, которую выполняют пользователи.

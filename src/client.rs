@@ -15,15 +15,15 @@ use tokio::time::timeout;
 
 // ------------------------------------------------------------ транспорты
 
-pub async fn direct(addr: &str, secret: &Secret) -> Result<i32> {
+pub async fn direct(addr: &str, secret: &Secret, fwd: &[(u16, u16)]) -> Result<i32> {
     let addr = with_port(addr, DEFAULT_HOST_PORT);
     let s = connect_tcp(&addr).await?;
     let (mut r, mut w) = s.into_split();
     let crypto = handshake_initiator(&mut r, &mut w, secret).await?;
-    session(r, w, crypto).await
+    session(r, w, crypto, fwd).await
 }
 
-pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: bool) -> Result<i32> {
+pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: bool, fwd: &[(u16, u16)]) -> Result<i32> {
     let addr = with_port(addr, DEFAULT_RELAY_PORT);
     let mut s = connect_tcp(&addr).await?;
     let tok = token.map(|t| format!(" {t}")).unwrap_or_default();
@@ -45,7 +45,7 @@ pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: 
             drop((r, w)); // релей больше не нужен
             let Direct { ep, conn, r, w, crypto } = d;
             eprintln!("[zc: прямое соединение (UDP/QUIC)]");
-            let res = session(r, w, crypto).await;
+            let res = session(r, w, crypto, fwd).await;
             conn.close(0u32.into(), b"bye");
             let _ = timeout(Duration::from_secs(1), ep.wait_idle()).await; // дать close уйти в сеть
             res
@@ -56,7 +56,7 @@ pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: 
             } else {
                 eprintln!("[zc: через релей — пробить NAT не удалось]");
             }
-            session(r, w, crypto).await
+            session(r, w, crypto, fwd).await
         }
     }
 }
@@ -98,7 +98,7 @@ pub async fn ssh(dest: &str, extra: &[String], remote_zc: &str) -> Result<i32> {
             ),
         }
     }
-    session(r, w, Crypto::plain()).await
+    session(r, w, Crypto::plain(), &[]).await
 }
 
 async fn connect_tcp(addr: &str) -> Result<TcpStream> {
@@ -198,11 +198,14 @@ fn enable_windows_vt() {
     }
 }
 
-async fn session<R, W>(mut r: R, mut w: W, crypto: Crypto) -> Result<i32>
+async fn session<R, W>(mut r: R, mut w: W, crypto: Crypto, fwd: &[(u16, u16)]) -> Result<i32>
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin,
 {
+    if !fwd.is_empty() {
+        return crate::tunnel::run_client(r, w, crypto, fwd).await;
+    }
     let (cols, rows) = term_size();
     let term = std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into());
     send(&mut w, &crypto, &Msg::Hello { cols, rows, term }).await?;

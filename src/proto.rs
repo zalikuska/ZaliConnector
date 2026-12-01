@@ -192,6 +192,14 @@ pub enum Msg {
     Punch { addr: String },
     /// обе стороны (через релей): удалось ли прямое соединение
     PunchResult(bool),
+    /// клиент → хост: вместо Hello — режим проброса портов (без шелла); хост отвечает Ready
+    Forward,
+    /// клиент → хост: открыть соединение `id` на 127.0.0.1:port хоста
+    Open { id: u32, port: u16 },
+    /// байты туннельного соединения `id` (в обе стороны)
+    TData { id: u32, data: Vec<u8> },
+    /// закрыть туннельное соединение `id` (в обе стороны)
+    TClose { id: u32 },
 }
 
 impl Msg {
@@ -228,12 +236,32 @@ impl Msg {
                 v
             }
             Msg::PunchResult(ok) => vec![7, *ok as u8],
+            Msg::Forward => vec![8],
+            Msg::Open { id, port } => {
+                let mut v = vec![9];
+                v.extend_from_slice(&id.to_be_bytes());
+                v.extend_from_slice(&port.to_be_bytes());
+                v
+            }
+            Msg::TData { id, data } => {
+                let mut v = Vec::with_capacity(data.len() + 5);
+                v.push(10);
+                v.extend_from_slice(&id.to_be_bytes());
+                v.extend_from_slice(data);
+                v
+            }
+            Msg::TClose { id } => {
+                let mut v = vec![11];
+                v.extend_from_slice(&id.to_be_bytes());
+                v
+            }
         }
     }
 
     pub fn decode(b: &[u8]) -> Result<Msg> {
         let (&tag, rest) = b.split_first().context("пустое сообщение")?;
         let u16at = |i: usize| u16::from_be_bytes([rest[i], rest[i + 1]]);
+        let u32at = |i: usize| u32::from_be_bytes([rest[i], rest[i + 1], rest[i + 2], rest[i + 3]]);
         Ok(match tag {
             1 if rest.len() >= 4 => Msg::Hello {
                 cols: u16at(0),
@@ -246,6 +274,10 @@ impl Msg {
             5 if rest.len() >= 4 => Msg::Exit(i32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]])),
             6 => Msg::Punch { addr: String::from_utf8_lossy(rest).into_owned() },
             7 if !rest.is_empty() => Msg::PunchResult(rest[0] != 0),
+            8 => Msg::Forward,
+            9 if rest.len() >= 6 => Msg::Open { id: u32at(0), port: u16at(4) },
+            10 if rest.len() >= 4 => Msg::TData { id: u32at(0), data: rest[4..].to_vec() },
+            11 if rest.len() >= 4 => Msg::TClose { id: u32at(0) },
             t => bail!("неизвестное сообщение (тип {t})"),
         })
     }

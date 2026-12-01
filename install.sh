@@ -80,6 +80,9 @@ say "✓ установлено: $dir/zc ($("$dir/zc" --version))"
 if [ -n "${ZC_RELAY_TOKEN:-}" ]; then
   "$dir/zc" config --token "$ZC_RELAY_TOKEN" >/dev/null && say "✓ токен релея сохранён"
 fi
+if [ -n "${ZC_SSH_KEY:-}" ]; then
+  "$dir/zc" authorize "$ZC_SSH_KEY" && say "✓ ssh-ключ добавлен в authorized_keys" || say "! ssh-ключ не добавлен"
+fi
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) say "! $dir нет в PATH. Добавьте в ~/.zshrc или ~/.bashrc:"

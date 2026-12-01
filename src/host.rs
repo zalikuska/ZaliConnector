@@ -1,0 +1,320 @@
+//! Хост: раздаёт шелл (в PTY) клиентам — напрямую, через релей или через stdio (ssh).
+
+use crate::proto::*;
+use crate::punch::{self, Direct, Role};
+use anyhow::{bail, Context, Result};
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{sleep, timeout};
+
+pub struct Opts {
+    pub listen: Option<String>,
+    pub relay: Option<String>,
+    pub relay_token: Option<String>,
+    pub stdio: bool,
+    pub shell: Option<String>,
+    pub no_direct: bool,
+}
+
+/// Параметры подключения через релей (нужны для пробивки NAT).
+struct RelayInfo {
+    addr: String,
+    direct: bool,
+}
+
+struct Cfg {
+    secret: Secret,
+    shell: Option<String>,
+}
+
+pub async fn run(o: Opts) -> Result<()> {
+    let secret = crate::config::load_or_create_secret(false)?;
+    let cfg = Arc::new(Cfg { secret: secret.clone(), shell: o.shell });
+
+    if o.stdio {
+        // Режим для `zc ssh`: канал уже защищён ssh, шифрование не нужно.
+        let mut out = tokio::io::stdout();
+        out.write_all(format!("{STDIO_MAGIC}\n").as_bytes()).await?;
+        out.flush().await?;
+        let _ = serve_session(tokio::io::stdin(), out, Crypto::plain(), &cfg).await;
+        std::process::exit(0); // не ждём заблокированный stdin
+    }
+
+    let code = secret.code();
+    eprintln!("zc host запущен\n  код доступа: {code}");
+
+    if let Some(addr) = &o.listen {
+        let l = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("не могу занять {addr}"))?;
+        eprintln!("  напрямую:    zc connect <ip-этого-компа>:{} -c {code}", port_of(addr));
+        let cfg = cfg.clone();
+        tokio::spawn(async move {
+            loop {
+                match l.accept().await {
+                    Ok((s, peer)) => {
+                        let cfg = cfg.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = handle_tcp(s, &cfg, peer.to_string(), None).await {
+                                eprintln!("[{peer}] {e:#}");
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!("accept: {e}");
+                        sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        });
+    }
+
+    if let Some(relay) = o.relay {
+        let relay = with_port(&relay, DEFAULT_RELAY_PORT);
+        eprintln!("  через релей: zc connect --relay {relay} -c {code}");
+        let cfg = cfg.clone();
+        let token = o.relay_token;
+        let info = Arc::new(RelayInfo { addr: relay.clone(), direct: !o.no_direct });
+        tokio::spawn(async move { relay_loop(relay, token, cfg, info).await });
+    }
+    eprintln!("  по ssh:      zc ssh пользователь@этот-комп   (нужен zc и здесь)");
+    eprintln!("Ctrl+C — остановить.");
+
+    tokio::signal::ctrl_c().await?;
+    Ok(())
+}
+
+fn port_of(addr: &str) -> &str {
+    addr.rsplit(':').next().unwrap_or("7722")
+}
+
+async fn handle_tcp(stream: TcpStream, cfg: &Cfg, peer: String, relay: Option<&RelayInfo>) -> Result<()> {
+    keepalive(&stream);
+    let (mut r, mut w) = stream.into_split();
+    let crypto = timeout(Duration::from_secs(10), handshake_responder(&mut r, &mut w, &cfg.secret))
+        .await
+        .context("таймаут рукопожатия")??;
+    if let Some(rc) = relay {
+        // пробуем пробить NAT и уйти с релея на прямое соединение
+        if let Some(d) = punch::negotiate(&mut r, &mut w, &crypto, Role::Host, &rc.addr, &cfg.secret, rc.direct).await? {
+            drop((r, w)); // релей больше не нужен
+            let Direct { ep, conn, r, w, crypto } = d;
+            eprintln!("[{peer}] сессия открыта (напрямую)");
+            let res = serve_session(r, w, crypto, cfg).await;
+            // QUIC: немедленный close отбросил бы недоставленное (например, код выхода) —
+            // даём клиенту закрыть соединение первым
+            let _ = timeout(Duration::from_secs(3), conn.closed()).await;
+            conn.close(0u32.into(), b"bye");
+            drop(ep);
+            eprintln!("[{peer}] сессия закрыта");
+            return res;
+        }
+        eprintln!("[{peer}] сессия открыта (через релей)");
+    } else {
+        eprintln!("[{peer}] сессия открыта");
+    }
+    let res = serve_session(r, w, crypto, cfg).await;
+    eprintln!("[{peer}] сессия закрыта");
+    res
+}
+
+// ------------------------------------------------------------------- релей
+
+async fn relay_loop(addr: String, token: Option<String>, cfg: Arc<Cfg>, info: Arc<RelayInfo>) {
+    let mut backoff = 1u64;
+    let mut announced = false;
+    loop {
+        match register(&addr, &token, &cfg.secret, !announced).await {
+            Ok(stream) => {
+                announced = true;
+                backoff = 1;
+                let cfg = cfg.clone();
+                let info = info.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = handle_tcp(stream, &cfg, "relay".into(), Some(&info)).await {
+                        eprintln!("[relay] {e:#}");
+                    }
+                });
+            }
+            Err(e) => {
+                announced = false;
+                eprintln!("релей: {e:#} (повтор через {backoff}с)");
+                sleep(Duration::from_secs(backoff)).await;
+                backoff = (backoff * 2).min(30);
+            }
+        }
+    }
+}
+
+/// Встаёт в очередь на релее и ждёт, пока придёт клиент.
+async fn register(addr: &str, token: &Option<String>, secret: &Secret, announce: bool) -> Result<TcpStream> {
+    let mut s = timeout(Duration::from_secs(10), TcpStream::connect(addr))
+        .await
+        .context("таймаут подключения")?
+        .with_context(|| format!("не могу подключиться к {addr}"))?;
+    keepalive(&s);
+    let tok = token.as_deref().map(|t| format!(" {t}")).unwrap_or_default();
+    s.write_all(format!("ZC1 HOST {}{tok}\n", secret.room()).as_bytes()).await?;
+    let l = timeout(Duration::from_secs(10), read_line(&mut s)).await.context("релей молчит")??;
+    if l != "OK" {
+        bail!("релей отказал: {l}");
+    }
+    if announce {
+        eprintln!("  релей: подключён, жду клиентов");
+    }
+    let l = read_line(&mut s).await?; // блокируется, пока не придёт клиент
+    if l != "GO" {
+        bail!("неожиданный ответ релея: {l}");
+    }
+    Ok(s)
+}
+
+// ------------------------------------------------------------------- сессия
+
+fn clean_term(t: &str) -> String {
+    if !t.is_empty() && t.len() <= 64 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        t.to_string()
+    } else {
+        "xterm-256color".to_string()
+    }
+}
+
+async fn serve_session<R, W>(mut r: R, mut w: W, crypto: Crypto, cfg: &Cfg) -> Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    let hello = timeout(Duration::from_secs(15), recv(&mut r, &crypto))
+        .await
+        .context("клиент не прислал hello")??;
+    let Some(Msg::Hello { cols, rows, term }) = hello else {
+        bail!("ожидался hello");
+    };
+
+    let size = |cols: u16, rows: u16| PtySize { rows: rows.max(1), cols: cols.max(1), pixel_width: 0, pixel_height: 0 };
+    let pair = native_pty_system().openpty(size(cols, rows))?;
+    let mut cmd = match &cfg.shell {
+        Some(s) => CommandBuilder::new(s),
+        None => CommandBuilder::new_default_prog(),
+    };
+    cmd.env("TERM", clean_term(&term));
+    if let Some(home) = std::env::var_os("HOME") {
+        cmd.cwd(home);
+    }
+    let mut child = match pair.slave.spawn_command(cmd) {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = format!("zc: не удалось запустить шелл: {e}\r\n");
+            let _ = send(&mut w, &crypto, &Msg::Data(msg.into_bytes())).await;
+            let _ = send(&mut w, &crypto, &Msg::Exit(127)).await;
+            return Ok(());
+        }
+    };
+    drop(pair.slave);
+    let mut killer_net = child.clone_killer();
+    let mut killer_main = child.clone_killer();
+    let mut pty_reader = pair.master.try_clone_reader()?;
+    let mut pty_writer = pair.master.take_writer()?;
+    let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
+
+    // PTY → канал
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match pty_reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if out_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    // канал → PTY
+    let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        while let Some(d) = in_rx.blocking_recv() {
+            if pty_writer.write_all(&d).and_then(|_| pty_writer.flush()).is_err() {
+                break;
+            }
+        }
+    });
+    // ожидание выхода шелла
+    let (exit_tx, mut exit_rx) = oneshot::channel::<i32>();
+    std::thread::spawn(move || {
+        let code = child.wait().map(|s| s.exit_code() as i32).unwrap_or(-1);
+        let _ = exit_tx.send(code);
+    });
+
+    send(&mut w, &crypto, &Msg::Ready).await?;
+
+    // сеть → PTY (отдельная задача: чтение кадров не отменяемо)
+    let crypto_rx = crypto.clone();
+    let net_task = tokio::spawn(async move {
+        loop {
+            match recv(&mut r, &crypto_rx).await {
+                Ok(Some(Msg::Data(d))) => {
+                    if in_tx.send(d).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(Some(Msg::Resize { cols, rows })) => {
+                    let _ = master.lock().unwrap().resize(size(cols, rows));
+                }
+                Ok(Some(_)) => {}
+                other => {
+                    if std::env::var_os("ZC_DEBUG").is_some() {
+                        eprintln!("[zc debug] чтение от клиента закончилось: {other:?}");
+                    }
+                    break;
+                }
+            }
+        }
+        let _ = killer_net.kill(); // клиент ушёл — гасим шелл
+    });
+
+    // PTY → сеть
+    let mut failed = false;
+    let code = 'main: loop {
+        tokio::select! {
+            chunk = out_rx.recv() => match chunk {
+                Some(c) => {
+                    for part in c.chunks(MAX_CHUNK) {
+                        if send(&mut w, &crypto, &Msg::Data(part.to_vec())).await.is_err() {
+                            failed = true;
+                            break 'main -1;
+                        }
+                    }
+                }
+                None => break (&mut exit_rx).await.unwrap_or(0),
+            },
+            c = &mut exit_rx => {
+                let code = c.unwrap_or(0);
+                // забираем остаток вывода
+                while let Ok(Some(c)) = timeout(Duration::from_millis(200), out_rx.recv()).await {
+                    for part in c.chunks(MAX_CHUNK) {
+                        if send(&mut w, &crypto, &Msg::Data(part.to_vec())).await.is_err() {
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+                break code;
+            }
+        }
+    };
+    if failed {
+        let _ = killer_main.kill();
+    } else {
+        let _ = send(&mut w, &crypto, &Msg::Exit(code)).await;
+    }
+    net_task.abort();
+    Ok(())
+}

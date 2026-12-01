@@ -1,0 +1,80 @@
+#!/bin/sh
+# Установка zc одной строкой, без компиляции: скачивает готовый бинарник.
+#
+#   curl -fsSL https://raw.githubusercontent.com/zalikuska/zc/main/install.sh | sh
+#
+# Переменные:
+#   ZC_REPO         owner/repo на GitHub (по умолчанию zalikuska/zc; для форка укажите свой)
+#   ZC_BASE_URL     каталог с zc-<target>.tar.gz (вместо GitHub Releases)
+#   ZC_VERSION      тег релиза, например v0.1.0 (по умолчанию — последний)
+#   ZC_INSTALL_DIR  куда ставить (по умолчанию ~/.local/bin, для root — /usr/local/bin)
+set -eu
+
+REPO="${ZC_REPO:-zalikuska/zc}"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'zc install: %s\n' "$*" >&2; exit 1; }
+
+
+case "$(uname -s)" in
+  Darwin) os="apple-darwin" ;;
+  Linux)  os="unknown-linux-musl" ;;
+  *) die "неподдерживаемая ОС: $(uname -s)" ;;
+esac
+case "$(uname -m)" in
+  arm64|aarch64) arch="aarch64" ;;
+  x86_64|amd64)  arch="x86_64" ;;
+  *) die "неподдерживаемая архитектура: $(uname -m)" ;;
+esac
+target="$arch-$os"
+
+if [ -n "${ZC_BASE_URL:-}" ]; then
+  base="$ZC_BASE_URL"
+elif [ -n "${ZC_VERSION:-}" ]; then
+  base="https://github.com/$REPO/releases/download/$ZC_VERSION"
+else
+  base="https://github.com/$REPO/releases/latest/download"
+fi
+
+if [ -n "${ZC_INSTALL_DIR:-}" ]; then
+  dir="$ZC_INSTALL_DIR"
+elif [ "$(id -u)" = 0 ]; then
+  dir="/usr/local/bin"
+else
+  dir="$HOME/.local/bin"
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+say "→ скачиваю zc-$target"
+if command -v curl >/dev/null 2>&1; then
+  fetch() { curl -fsSL "$1" -o "$2"; }
+elif command -v wget >/dev/null 2>&1; then
+  fetch() { wget -qO "$2" "$1"; }
+else
+  die "нужен curl или wget"
+fi
+
+fetch "$base/zc-$target.tar.gz" "$tmp/zc.tar.gz" || die "не удалось скачать $base/zc-$target.tar.gz"
+
+# проверка контрольной суммы, если есть чем и есть с чем сверять
+if fetch "$base/zc-$target.tar.gz.sha256" "$tmp/zc.sha256" 2>/dev/null; then
+  want="$(cut -d' ' -f1 "$tmp/zc.sha256")"
+  if command -v sha256sum >/dev/null 2>&1; then got="$(sha256sum "$tmp/zc.tar.gz" | cut -d' ' -f1)"
+  elif command -v shasum  >/dev/null 2>&1; then got="$(shasum -a 256 "$tmp/zc.tar.gz" | cut -d' ' -f1)"
+  else got="$want"; fi
+  [ "$want" = "$got" ] || die "контрольная сумма не совпала"
+fi
+
+tar -xzf "$tmp/zc.tar.gz" -C "$tmp"
+mkdir -p "$dir"
+install -m 755 "$tmp/zc" "$dir/zc"
+
+say "✓ установлено: $dir/zc ($("$dir/zc" --version))"
+case ":$PATH:" in
+  *":$dir:"*) ;;
+  *) say "! $dir нет в PATH. Добавьте в ~/.zshrc или ~/.bashrc:"
+     say "    export PATH=\"$dir:\$PATH\"" ;;
+esac
+say "Дальше: zc host   — на машине, к которой подключаются; zc connect / zc ssh — с клиента."

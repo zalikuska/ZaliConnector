@@ -17,13 +17,13 @@ use tokio::time::timeout;
 const MAX_PER_ROOM: usize = 8;
 const MAX_TOTAL: usize = 4096;
 
-struct State {
-    token: Option<String>,
+pub struct State {
+    pub(crate) token: Option<String>,
     waiting: Mutex<HashMap<String, VecDeque<TcpStream>>>,
 }
 
 impl State {
-    fn push(&self, room: String, s: TcpStream) -> bool {
+    pub(crate) fn push(&self, room: String, s: TcpStream) -> bool {
         let mut m = self.waiting.lock().unwrap();
         if m.values().map(|q| q.len()).sum::<usize>() >= MAX_TOTAL {
             return false;
@@ -47,7 +47,26 @@ impl State {
     }
 }
 
-pub async fn run(bind: &str, token: Option<String>, no_udp: bool) -> Result<()> {
+impl State {
+    /// Забирает живого ожидающего хоста комнаты и будит его (`GO`).
+    pub(crate) async fn take_host(&self, room: &str) -> Option<TcpStream> {
+        loop {
+            let mut h = self.pop(room)?;
+            // живой ли ожидающий хост? (EOF/ошибка = мёртв, WouldBlock = жив)
+            let mut b = [0u8; 1];
+            match h.try_read(&mut b) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                _ => continue,
+            }
+            if h.write_all(b"GO\n").await.is_err() {
+                continue;
+            }
+            return Some(h);
+        }
+    }
+}
+
+pub async fn run(bind: &str, token: Option<String>, no_udp: bool, http: Option<String>) -> Result<()> {
     let listener = TcpListener::bind(bind)
         .await
         .with_context(|| format!("не могу занять {bind}"))?;
@@ -69,6 +88,9 @@ pub async fn run(bind: &str, token: Option<String>, no_udp: bool) -> Result<()> 
         });
     }
     let st = Arc::new(State { token, waiting: Mutex::new(HashMap::new()) });
+    if let Some(addr) = http {
+        crate::web::spawn(&addr, st.clone()).await?;
+    }
     loop {
         let (s, peer) = match listener.accept().await {
             Ok(x) => x,
@@ -112,21 +134,9 @@ async fn handle(mut s: TcpStream, st: &State) -> Result<()> {
             }
         }
         "CONNECT" => {
-            let mut host = loop {
-                let Some(mut h) = st.pop(&room) else {
-                    s.write_all(b"ERR host offline\n").await?;
-                    return Ok(());
-                };
-                // живой ли ожидающий хост? (EOF/ошибка = мёртв, WouldBlock = жив)
-                let mut b = [0u8; 1];
-                match h.try_read(&mut b) {
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    _ => continue,
-                }
-                if h.write_all(b"GO\n").await.is_err() {
-                    continue;
-                }
-                break h;
+            let Some(mut host) = st.take_host(&room).await else {
+                s.write_all(b"ERR host offline\n").await?;
+                return Ok(());
             };
             s.write_all(b"OK\n").await?;
             let _ = tokio::io::copy_bidirectional(&mut s, &mut host).await;

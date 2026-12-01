@@ -30,11 +30,23 @@ struct RelayInfo {
 struct Cfg {
     secret: Secret,
     shell: Option<String>,
+    /// Если задано — вместо шелла запускается эта команда (программа и аргументы); так релей запускает ssh.
+    argv: Option<Vec<String>>,
+}
+
+/// Обслуживает клиентскую сессию (Hello → PTY → Exit), запуская в PTY команду `argv`.
+pub async fn serve_command<R, W>(r: R, w: W, crypto: Crypto, secret: &Secret, argv: Vec<String>) -> Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    let cfg = Cfg { secret: secret.clone(), shell: None, argv: Some(argv) };
+    serve_session(r, w, crypto, &cfg).await
 }
 
 pub async fn run(o: Opts) -> Result<()> {
     let secret = crate::config::load_or_create_secret(false)?;
-    let cfg = Arc::new(Cfg { secret: secret.clone(), shell: o.shell });
+    let cfg = Arc::new(Cfg { secret: secret.clone(), shell: o.shell, argv: None });
 
     if o.stdio {
         // Режим для `zc ssh`: канал уже защищён ssh, шифрование не нужно.
@@ -205,16 +217,21 @@ where
 
     let size = |cols: u16, rows: u16| PtySize { rows: rows.max(1), cols: cols.max(1), pixel_width: 0, pixel_height: 0 };
     let pair = native_pty_system().openpty(size(cols, rows))?;
-    let mut cmd = match &cfg.shell {
-        Some(s) => CommandBuilder::new(s),
+    let mut cmd = match (&cfg.argv, &cfg.shell) {
+        (Some(a), _) => {
+            let mut c = CommandBuilder::new(&a[0]);
+            c.args(&a[1..]);
+            c
+        }
+        (None, Some(s)) => CommandBuilder::new(s),
         #[cfg(windows)]
-        None => {
+        (None, None) => {
             let mut c = CommandBuilder::new("powershell.exe");
             c.arg("-NoLogo");
             c
         }
         #[cfg(not(windows))]
-        None => CommandBuilder::new_default_prog(),
+        (None, None) => CommandBuilder::new_default_prog(),
     };
     cmd.env("TERM", clean_term(&term));
     if let Some(home) = crate::config::home_dir() {

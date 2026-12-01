@@ -6,6 +6,7 @@ use crate::punch::{self, Direct, Role};
 use anyhow::{bail, Context, Result};
 use std::io::IsTerminal;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -69,6 +70,63 @@ pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: 
             session(r, w, crypto, mode).await
         }
     }
+}
+
+/// `zc ssh --https пользователь@КОД`: HTTPS до сервера, дальше сервер сам заходит на хост по ssh
+/// (со своим ключом, который ставится на хост автоматически). Сервер видит сессию целиком.
+pub async fn web(user: &str, port: u16, code: &str, token: Option<&str>, relay: &str) -> Result<i32> {
+    let hostname = relay.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(relay);
+    let plain = std::env::var_os("ZC_HTTPS_PLAIN").is_some(); // только для тестов: без TLS
+    let addr = std::env::var("ZC_HTTPS_ADDR").unwrap_or_else(|_| format!("{hostname}:443"));
+    let tcp = connect_tcp(&addr).await?;
+    if plain {
+        web_session(tcp, hostname, user, port, code, token).await
+    } else {
+        use quinn::rustls::{self, pki_types::ServerName};
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = ServerName::try_from(hostname.to_string()).context("плохое имя сервера")?;
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg))
+            .connect(name, tcp)
+            .await
+            .context("TLS-соединение с сервером не удалось")?;
+        web_session(tls, hostname, user, port, code, token).await
+    }
+}
+
+async fn web_session<S>(s: S, host: &str, user: &str, port: u16, code: &str, token: Option<&str>) -> Result<i32>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut r, mut w) = tokio::io::split(s);
+    w.write_all(format!("GET /zc HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: zc\r\n\r\n").as_bytes()).await?;
+    let status = timeout(Duration::from_secs(15), read_line(&mut r)).await.context("сервер не отвечает")??;
+    if !status.contains(" 101 ") {
+        bail!("сервер не поддерживает вход по https ({status}) — на сервере нужен zc server --http и обновлённый nginx");
+    }
+    loop {
+        // остаток заголовков до пустой строки
+        if read_line(&mut r).await?.trim().is_empty() {
+            break;
+        }
+    }
+    let tok = token.map(|t| format!(" {t}")).unwrap_or_default();
+    w.write_all(format!("ZCW1 {user} {port} {code}{tok}\n").as_bytes()).await?;
+    let l = timeout(Duration::from_secs(60), read_line(&mut r)).await.context("сервер не ответил")??;
+    match l.strip_prefix("OK") {
+        Some(note) => {
+            let note = note.trim();
+            if !note.is_empty() {
+                eprintln!("[zc: через сервер; {note}]");
+            }
+        }
+        None => bail!("{}", l.strip_prefix("ERR ").unwrap_or(&l)),
+    }
+    session(r, w, Crypto::plain(), &Mode::Shell).await
 }
 
 pub async fn ssh(dest: &str, extra: &[String], remote_zc: &str) -> Result<i32> {
@@ -211,7 +269,7 @@ fn enable_windows_vt() {
 async fn session<R, W>(mut r: R, mut w: W, crypto: Crypto, mode: &Mode) -> Result<i32>
 where
     R: AsyncRead + Unpin + Send + 'static,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     match mode {
         Mode::Shell => {}

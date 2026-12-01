@@ -7,6 +7,7 @@ mod punch;
 mod server;
 mod ssh_setup;
 mod tunnel;
+mod web;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -31,6 +32,9 @@ enum Cmd {
         /// Не отвечать на UDP-запросы внешнего адреса (прямые соединения через NAT не заработают)
         #[arg(long)]
         no_udp: bool,
+        /// Включить HTTPS-вход (за nginx): `zc ssh --https` заходит на хосты по ssh от имени сервера
+        #[arg(long, value_name = "АДРЕС")]
+        http: Option<String>,
     },
     /// Хост: открывает шелл этой машины тем, кто знает код доступа. Без флагов — через релей по умолчанию.
     Host {
@@ -102,6 +106,9 @@ enum Cmd {
         /// Не пробивать NAT, гнать через релей (для режима с КОДом)
         #[arg(long)]
         no_direct: bool,
+        /// Подключаться через HTTPS до сервера: сервер сам заходит на хост по ssh (видит сессию целиком)
+        #[arg(long)]
+        https: bool,
         /// Порт sshd на хосте (для режима с КОДом)
         #[arg(long, default_value_t = 22)]
         remote_port: u16,
@@ -149,8 +156,8 @@ async fn main() {
 
 async fn real_main() -> Result<i32> {
     match Cmd::parse() {
-        Cmd::Server { bind, token, no_udp } => {
-            server::run(&bind, token, no_udp).await?;
+        Cmd::Server { bind, token, no_udp, http } => {
+            server::run(&bind, token, no_udp, http).await?;
             Ok(0)
         }
         Cmd::Host { listen, relay, relay_token, stdio, shell, no_direct, no_ssh_setup, ssh_key } => {
@@ -223,7 +230,7 @@ async fn real_main() -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Ssh { remote_zc, relay, relay_token, no_direct, remote_port, dest, ssh_args } => {
+        Cmd::Ssh { remote_zc, relay, relay_token, no_direct, https, remote_port, dest, ssh_args } => {
             let (user, host) = match dest.rsplit_once('@') {
                 Some((u, h)) => (u.to_string(), h.to_string()),
                 None => (String::new(), dest.clone()),
@@ -236,6 +243,9 @@ async fn real_main() -> Result<i32> {
                 let relay = relay.unwrap_or_else(|| st.relay_or_default());
                 let token = relay_token.or(st.token);
                 let secret = Secret::parse(&host)?;
+                if https {
+                    return client::web(&user, remote_port, &host, token.as_deref(), &relay).await;
+                }
                 let mode = client::Mode::Ssh(tunnel::SshJob {
                     user,
                     alias: format!("zc-{}", &secret.room()[..8]),

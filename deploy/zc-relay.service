@@ -6,7 +6,10 @@ Wants=network-online.target
 [Service]
 # токен лежит в /etc/zc/relay.env: ZC_RELAY_TOKEN=...
 EnvironmentFile=/etc/zc/relay.env
-ExecStart=/usr/local/bin/zc server --bind 0.0.0.0:7777
+# ключ сервера для `zc ssh --https` и known_hosts лежат в /var/lib/zc (XDG_CONFIG_HOME/zc)
+Environment=XDG_CONFIG_HOME=/var/lib/zc
+StateDirectory=zc
+ExecStart=/usr/local/bin/zc server --bind 0.0.0.0:7777 --http 127.0.0.1:7780
 Restart=always
 RestartSec=2
 LimitNOFILE=65536

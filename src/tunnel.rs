@@ -306,27 +306,30 @@ fn pick_key() -> Result<(String, std::path::PathBuf)> {
     Ok((t.trim().to_string(), k))
 }
 
-/// `zc ssh user@КОД`: ставит ключ на хост через туннель, слушает свободный локальный порт и запускает ssh.
-pub async fn run_ssh<R, W>(mut r: R, mut w: W, crypto: Crypto, job: &SshJob) -> Result<i32>
+/// Общая часть «ssh через туннель»: Forward → установка ключа на хост → локальный порт → мультиплексор в фоне.
+/// Возвращает локальный порт, задачу туннеля и сообщение об установке ключа.
+pub async fn start_ssh_leg<R, W>(
+    mut r: R,
+    mut w: W,
+    crypto: Crypto,
+    pubkey: String,
+    remote_port: u16,
+) -> Result<(u16, tokio::task::JoinHandle<Option<&'static str>>, String)>
 where
     R: AsyncRead + Unpin + Send + 'static,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     start_forward(&mut r, &mut w, &crypto).await?;
 
-    let (pubkey, privkey) = pick_key()?;
     send(&mut w, &crypto, &Msg::AuthKey(pubkey)).await?;
-    match timeout(Duration::from_secs(20), recv(&mut r, &crypto)).await.context("хост не ответил на установку ключа")?? {
-        Some(Msg::AuthKeyResult(t)) => {
-            if let Some(ok) = t.strip_prefix("ok: ") {
-                eprintln!("[zc: {ok}]");
-            } else {
-                eprintln!("[zc: ключ не установлен на хосте ({}); вход по паролю]", t.trim_start_matches("err: "));
-            }
-        }
+    let note = match timeout(Duration::from_secs(20), recv(&mut r, &crypto)).await.context("хост не ответил на установку ключа")?? {
+        Some(Msg::AuthKeyResult(t)) => match t.strip_prefix("ok: ") {
+            Some(ok) => ok.to_string(),
+            None => format!("ключ не установлен на хосте ({}); вход по паролю", t.trim_start_matches("err: ")),
+        },
         Some(m) => bail!("неожиданный ответ хоста: {m:?}"),
         None => bail!("хост закрыл соединение"),
-    }
+    };
 
     let map: Map = Arc::new(Mutex::new(HashMap::new()));
     let (out_tx, out_rx) = mpsc::channel::<Msg>(256);
@@ -335,7 +338,6 @@ where
     {
         let (map, out) = (map.clone(), out_tx.clone());
         let next = Arc::new(std::sync::atomic::AtomicU32::new(1));
-        let remote = job.remote_port;
         tokio::spawn(async move {
             loop {
                 let Ok((s, _)) = l.accept().await else { return };
@@ -343,13 +345,29 @@ where
                 let id = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (tx, rx) = mpsc::channel::<Vec<u8>>(64);
                 add(&map, id, tx);
-                if out.send(Msg::Open { id, port: remote }).await.is_err() {
+                if out.send(Msg::Open { id, port: remote_port }).await.is_err() {
                     return;
                 }
                 pump(id, s, rx, out.clone(), map.clone());
             }
         });
     }
+    let handle = tokio::spawn(async move {
+        let mut w = w;
+        mux(r, &mut w, &crypto, map, out_tx, out_rx, |_, _| {}, None).await
+    });
+    Ok((port, handle, note))
+}
+
+/// `zc ssh user@КОД`: ставит ключ на хост через туннель, слушает свободный локальный порт и запускает ssh.
+pub async fn run_ssh<R, W>(r: R, w: W, crypto: Crypto, job: &SshJob) -> Result<i32>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (pubkey, privkey) = pick_key()?;
+    let (port, mut leg, note) = start_ssh_leg(r, w, crypto, pubkey, job.remote_port).await?;
+    eprintln!("[zc: {note}]");
 
     let mut cmd = tokio::process::Command::new(std::env::var("ZC_SSH_BIN").unwrap_or_else(|_| "ssh".into()));
     cmd.arg("-p").arg(port.to_string())
@@ -362,12 +380,11 @@ where
         .kill_on_drop(true);
     let mut child = cmd.spawn().context("не могу запустить ssh (нужен OpenSSH-клиент)")?;
 
-    let m = mux(r, &mut w, &crypto, map, out_tx, out_rx, |_, _| {}, None);
     tokio::select! {
         st = child.wait() => Ok(st?.code().unwrap_or(255)),
-        note = m => {
+        note = &mut leg => {
             let _ = child.kill().await;
-            eprintln!("\r\n[zc: {}]", note.unwrap_or("туннель закрыт"));
+            eprintln!("\r\n[zc: {}]", note.ok().flatten().unwrap_or("туннель закрыт"));
             Ok(255)
         }
     }

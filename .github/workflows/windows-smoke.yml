@@ -37,7 +37,7 @@ jobs:
             Write-Host "---- $Name client stdout:"; Get-Content "$Name.out" -ErrorAction SilentlyContinue | Write-Host
             Write-Host "---- $Name client stderr:"; Get-Content "$Name.err" -ErrorAction SilentlyContinue | Write-Host
             foreach ($l in $Logs) { Write-Host "---- $l :"; Get-Content $l -ErrorAction SilentlyContinue | Write-Host }
-            if ($hung) { throw "$Name: client hung" }
+            if ($hung) { throw "${Name}: client hung" }
             return @{ Out = ((Get-Content "$Name.out" -Raw -ErrorAction SilentlyContinue) + ''); Code = $p.ExitCode }
           }
 

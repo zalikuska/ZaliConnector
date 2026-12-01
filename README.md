@@ -1,7 +1,7 @@
 # ZaliConnector (`zc`)
 
 Терминальная утилита для прямого доступа к шеллу другого компьютера: напрямую по TCP,
-через релей (если хост за NAT) или поверх SSH. Один бинарник на Rust (~1.6 МБ), macOS и Linux.
+через релей (если хост за NAT) или поверх SSH. Один бинарник на Rust (~1.6 МБ), macOS, Linux и Windows.
 
 ## Установка (одна строка, без компиляции)
 
@@ -9,7 +9,19 @@
 curl -fsSL https://zc.zalikus.org/install.sh | sh
 ```
 
-Скрипт скачивает готовый бинарник под вашу ОС и архитектуру в `~/.local/bin/zc`.
+**Windows (PowerShell):**
+
+```powershell
+irm https://zc.zalikus.org/install.ps1 | iex
+# сразу с токеном релея:
+$env:ZC_RELAY_TOKEN = 'ваш_токен'; irm https://zc.zalikus.org/install.ps1 | iex
+```
+
+Ставит `zc.exe` в `%LOCALAPPDATA%\zc\bin` и добавляет в PATH пользователя (в новых окнах PowerShell `zc` уже виден).
+На Windows хост открывает PowerShell (через ConPTY), настройки лежат в `%APPDATA%\zc`.
+Ограничение: `zc ssh` рассчитан на Unix-сервер на другой стороне; на Windows-клиенте он работает с OpenSSH из Windows 10+.
+
+Скрипт `install.sh` скачивает готовый бинарник под вашу ОС и архитектуру в `~/.local/bin/zc`.
 Бинарники собирает GitHub Actions при выпуске релиза (`git tag v0.1.1 && git push --tags`), `deploy/deploy.sh` выкладывает их на zc.zalikus.org.
 Запасной источник: `curl -fsSL https://raw.githubusercontent.com/zalikuska/ZaliConnector/main/install.sh | ZC_REPO=zalikuska/ZaliConnector sh`.
 

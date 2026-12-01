@@ -216,6 +216,9 @@ where
     }
 
     let raw = RawMode::enable();
+    // Без настоящего терминала (скрипты, CI) на запрос позиции курсора `ESC[6n` отвечать некому,
+    // а Windows ConPTY на хосте без ответа не стартует шелл. Отвечаем сами.
+    let stdin_is_tty = std::io::stdin().is_terminal();
 
     // сеть → канал (чтение кадров не отменяемо, поэтому в задаче)
     let (net_tx, mut net_rx) = mpsc::channel::<Msg>(64);
@@ -273,6 +276,9 @@ where
                 Some(Msg::Data(d)) => {
                     stdout.write_all(&d).await?;
                     stdout.flush().await?;
+                    if !stdin_is_tty && d.windows(4).any(|w| w == b"\x1b[6n") {
+                        let _ = send(&mut w, &crypto, &Msg::Data(b"\x1b[1;1R".to_vec())).await;
+                    }
                 }
                 Some(Msg::Exit(c)) => break (c, None),
                 Some(_) => {}

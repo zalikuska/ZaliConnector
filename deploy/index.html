@@ -35,7 +35,10 @@
   <h2>Установка</h2>
   <pre id="cmd">curl -fsSL https://zc.zalikus.org/install.sh | sh</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmd').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
-  <p class="muted">macOS и Linux, arm64 и x86_64. Ставится в <code>~/.local/bin/zc</code>, контрольная сумма проверяется.</p>
+  <p class="muted">Windows (PowerShell):</p>
+  <pre id="cmdw">irm https://zc.zalikus.org/install.ps1 | iex</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdw').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">macOS и Linux, arm64 и x86_64; Windows 10+ x64. Ставится в <code>~/.local/bin/zc</code>, контрольная сумма проверяется.</p>
 
   <h2>Использование</h2>
   <pre>zc host                              # на машине, которую открываете: покажет код доступа
@@ -52,6 +55,7 @@ zc server                            # свой релей на VPS (порт 77
     <tr><td>macOS, Apple Silicon</td><td><a href="latest/zc-aarch64-apple-darwin.tar.gz">zc-aarch64-apple-darwin.tar.gz</a></td></tr>
     <tr><td>macOS, Intel</td><td><a href="latest/zc-x86_64-apple-darwin.tar.gz">zc-x86_64-apple-darwin.tar.gz</a></td></tr>
     <tr><td>Linux, x86_64</td><td><a href="latest/zc-x86_64-unknown-linux-musl.tar.gz">zc-x86_64-unknown-linux-musl.tar.gz</a></td></tr>
+    <tr><td>Windows, x64</td><td><a href="latest/zc-x86_64-pc-windows-msvc.zip">zc-x86_64-pc-windows-msvc.zip</a></td></tr>
     <tr><td>Linux, arm64</td><td><a href="latest/zc-aarch64-unknown-linux-musl.tar.gz">zc-aarch64-unknown-linux-musl.tar.gz</a></td></tr>
   </table>
   <p class="muted">Рядом с каждым архивом лежит <code>.sha256</code>. Скрипт установки: <a href="install.sh">install.sh</a>. Исходники: <a href="https://github.com/zalikuska/ZaliConnector">github.com/zalikuska/ZaliConnector</a>.</p>

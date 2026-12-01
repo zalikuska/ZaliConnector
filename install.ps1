@@ -1,0 +1,86 @@
+# ZaliConnector (zc): one-line install for Windows PowerShell, no compilation.
+#
+#   irm https://zc.zalikus.org/install.ps1 | iex
+#   $env:ZC_RELAY_TOKEN = 'your-token'; irm https://zc.zalikus.org/install.ps1 | iex
+#
+# Variables:
+#   ZC_RELAY_TOKEN   relay token: saved to %APPDATA%\zc\config (then no flags are needed)
+#   ZC_REPO          owner/repo: download from GitHub Releases instead of zc.zalikus.org
+#   ZC_BASE_URL      any directory with zc-x86_64-pc-windows-msvc.zip (own mirror)
+#   ZC_VERSION       version, e.g. v0.1.3 (default: latest)
+#   ZC_INSTALL_DIR   where to install (default: %LOCALAPPDATA%\zc\bin)
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    # Windows PowerShell 5.1 needs TLS 1.2 enabled explicitly
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+
+    $target = 'x86_64-pc-windows-msvc'   # ARM64 Windows runs this build via emulation
+    $version = $env:ZC_VERSION
+
+    if ($env:ZC_BASE_URL) {
+        $base = $env:ZC_BASE_URL
+    } elseif ($env:ZC_REPO) {
+        if ($version) { $base = "https://github.com/$($env:ZC_REPO)/releases/download/$version" }
+        else { $base = "https://github.com/$($env:ZC_REPO)/releases/latest/download" }
+    } else {
+        if (-not $version) { $version = 'latest' }
+        $base = "https://zc.zalikus.org/$version"
+    }
+
+    if ($env:ZC_INSTALL_DIR) { $dir = $env:ZC_INSTALL_DIR }
+    else { $dir = Join-Path $env:LOCALAPPDATA 'zc\bin' }
+
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("zc-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+        Write-Host "-> ZaliConnector: downloading zc-$target"
+        $zip = Join-Path $tmp 'zc.zip'
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/zc-$target.zip" -OutFile $zip
+        } catch {
+            throw "download failed: $base/zc-$target.zip ($($_.Exception.Message))"
+        }
+
+        # checksum, if published next to the archive
+        $want = $null
+        try {
+            $sha = (Invoke-WebRequest -UseBasicParsing -Uri "$base/zc-$target.zip.sha256").Content
+            if ($sha -is [byte[]]) { $sha = [Text.Encoding]::ASCII.GetString($sha) }
+            $want = ($sha.Trim() -split '\s+')[0].ToLower()
+        } catch {}
+        if ($want) {
+            $got = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
+            if ($got -ne $want) { throw 'checksum mismatch' }
+        }
+
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $exe = Join-Path $dir 'zc.exe'
+        Copy-Item -Path (Join-Path $tmp 'zc.exe') -Destination $exe -Force
+
+        $ver = & $exe --version
+        Write-Host "OK installed: $exe ($ver)"
+
+        # add to the user's PATH (persistent) and to this session
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        $parts = @(); if ($userPath) { $parts = $userPath -split ';' | Where-Object { $_ } }
+        if ($parts -notcontains $dir) {
+            [Environment]::SetEnvironmentVariable('Path', (($parts + $dir) -join ';'), 'User')
+            Write-Host "OK added to PATH: $dir (new terminals will see zc)"
+        }
+        if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
+
+        if ($env:ZC_RELAY_TOKEN) {
+            & $exe config --token $env:ZC_RELAY_TOKEN | Out-Null
+            Write-Host 'OK relay token saved'
+        }
+
+        Write-Host ''
+        Write-Host 'Next:  zc host           - on the machine you want to open'
+        Write-Host '       zc connect zc1-.. - on the client'
+    }
+    finally {
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    }
+}

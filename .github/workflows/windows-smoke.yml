@@ -9,7 +9,7 @@ on:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -24,19 +24,30 @@ jobs:
           $code = (& $zc code).Trim()
           Write-Host "code ok: $($code.Substring(0,8))..."
 
-          function Run-Client([string[]]$ClientArgs, [string]$Commands) {
-            $out = $Commands | & $zc @ClientArgs 2>&1 | Out-String
-            return @{ Out = $out; Code = $LASTEXITCODE }
+          # клиент: stdin из файла, ждём не дольше 60 с; при зависании показываем логи и падаем
+          function Run-Client([string]$Name, [string[]]$ClientArgs, [string]$Commands, [string[]]$Logs) {
+            Set-Content -Path "$Name.in" -Value $Commands -NoNewline
+            $p = Start-Process $zc -ArgumentList $ClientArgs -PassThru -NoNewWindow `
+                   -RedirectStandardInput "$Name.in" -RedirectStandardOutput "$Name.out" -RedirectStandardError "$Name.err"
+            if (-not $p.WaitForExit(60000)) {
+              Write-Host "!!! $Name client HUNG, killing"
+              Stop-Process -Id $p.Id -Force
+              $hung = $true
+            }
+            Write-Host "---- $Name client stdout:"; Get-Content "$Name.out" -ErrorAction SilentlyContinue | Write-Host
+            Write-Host "---- $Name client stderr:"; Get-Content "$Name.err" -ErrorAction SilentlyContinue | Write-Host
+            foreach ($l in $Logs) { Write-Host "---- $l :"; Get-Content $l -ErrorAction SilentlyContinue | Write-Host }
+            if ($hung) { throw "$Name: client hung" }
+            return @{ Out = ((Get-Content "$Name.out" -Raw -ErrorAction SilentlyContinue) + ''); Code = $p.ExitCode }
           }
 
           # --- прямой режим
+          $env:ZC_DEBUG = '1'
           $h1 = Start-Process $zc -ArgumentList 'host','--listen','127.0.0.1:17722' -PassThru `
                   -RedirectStandardOutput host1.out -RedirectStandardError host1.err -NoNewWindow
           Start-Sleep 3
-          $r = Run-Client @('connect','127.0.0.1:17722','-c',$code) "Write-Output ZC-WIN-DIRECT-OK; exit 7`r`n"
-          Write-Host "---- direct output:"; Write-Host $r.Out
+          $r = Run-Client 'direct' @('connect','127.0.0.1:17722','-c',$code) "Write-Output ZC-WIN-DIRECT-OK; exit 7`r`n" @('host1.err')
           Write-Host "---- direct exit code: $($r.Code)"
-          Get-Content host1.err -ErrorAction SilentlyContinue | Write-Host
           Stop-Process -Id $h1.Id -Force
           if ($r.Out -notmatch 'ZC-WIN-DIRECT-OK') { throw 'direct: no output from remote shell' }
           if ($r.Code -ne 7) { throw "direct: expected exit code 7, got $($r.Code)" }
@@ -49,10 +60,8 @@ jobs:
           $h2 = Start-Process $zc -ArgumentList 'host' -PassThru `
                   -RedirectStandardOutput host2.out -RedirectStandardError host2.err -NoNewWindow
           Start-Sleep 4
-          $r = Run-Client @('connect',$code) "Write-Output ZC-WIN-RELAY-OK; exit 9`r`n"
-          Write-Host "---- relay output:"; Write-Host $r.Out
+          $r = Run-Client 'relay' @('connect',$code) "Write-Output ZC-WIN-RELAY-OK; exit 9`r`n" @('host2.err','srv.err')
           Write-Host "---- relay exit code: $($r.Code)"
-          Get-Content host2.err -ErrorAction SilentlyContinue | Write-Host
           Stop-Process -Id $h2.Id -Force
           Stop-Process -Id $srv.Id -Force
           if ($r.Out -notmatch 'ZC-WIN-RELAY-OK') { throw 'relay: no output from remote shell' }

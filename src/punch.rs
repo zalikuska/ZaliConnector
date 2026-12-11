@@ -44,7 +44,7 @@ impl Direct {
     }
 }
 
-fn debug(msg: &str) {
+pub(crate) fn debug(msg: &str) {
     if std::env::var_os("ZC_DEBUG").is_some() {
         eprintln!("[zc debug] {msg}");
     }

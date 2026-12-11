@@ -6,8 +6,10 @@ mod proto;
 mod punch;
 mod server;
 mod ssh_setup;
+mod transport;
 mod tunnel;
 mod web;
+mod ws;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -32,7 +34,7 @@ enum Cmd {
         /// Не отвечать на UDP-запросы внешнего адреса (прямые соединения через NAT не заработают)
         #[arg(long)]
         no_udp: bool,
-        /// Включить HTTPS-вход (за nginx): `zc ssh --https` заходит на хосты по ssh от имени сервера
+        /// Включить HTTPS-вход (за nginx на 443): релей по WebSocket для хостов и клиентов, плюс `zc ssh --https`
         #[arg(long, value_name = "АДРЕС")]
         http: Option<String>,
     },
@@ -47,6 +49,9 @@ enum Cmd {
         /// Токен релея
         #[arg(long, env = "ZC_RELAY_TOKEN")]
         relay_token: Option<String>,
+        /// Как ходить к релею: auto (TCP 7777, иначе 443), tcp или wss (WebSocket по 443, умеет HTTPS_PROXY)
+        #[arg(long, env = "ZC_TRANSPORT", value_name = "auto|tcp|wss")]
+        transport: Option<String>,
         /// Обслужить одну сессию через stdin/stdout (используется `zc ssh`)
         #[arg(long)]
         stdio: bool,
@@ -73,6 +78,9 @@ enum Cmd {
         /// Токен релея
         #[arg(long, env = "ZC_RELAY_TOKEN")]
         relay_token: Option<String>,
+        /// Как ходить к релею: auto (TCP 7777, иначе 443), tcp или wss (WebSocket по 443, умеет HTTPS_PROXY)
+        #[arg(long, env = "ZC_TRANSPORT", value_name = "auto|tcp|wss")]
+        transport: Option<String>,
         /// Код доступа хоста (zc1-...). Можно через ZC_CODE; иначе спросит.
         #[arg(short, long, env = "ZC_CODE")]
         code: Option<String>,
@@ -103,6 +111,10 @@ enum Cmd {
         /// Токен релея (для режима с КОДом)
         #[arg(long, env = "ZC_RELAY_TOKEN")]
         relay_token: Option<String>,
+        /// Как ходить к релею (для режима с КОДом): auto (TCP 7777, иначе 443), tcp или wss (WebSocket по 443, умеет HTTPS_PROXY)
+        #[arg(long, env = "ZC_TRANSPORT", value_name = "auto|tcp|wss")]
+        transport: Option<String>,
+
         /// Не пробивать NAT, гнать через релей (для режима с КОДом)
         #[arg(long)]
         no_direct: bool,
@@ -126,12 +138,20 @@ enum Cmd {
         /// Токен релея
         #[arg(long)]
         token: Option<String>,
+        /// Способ подключения к релею по умолчанию: auto, tcp или wss (443)
+        #[arg(long)]
+        transport: Option<String>,
     },
     /// Показать код доступа этого хоста (или создать новый с --new).
     Code {
         #[arg(long)]
         new: bool,
     },
+}
+
+/// Транспорт к релею: флаг/ZC_TRANSPORT, иначе `zc config --transport`, иначе auto.
+fn pick_transport(flag: Option<String>, st: &config::Settings) -> Result<transport::Transport> {
+    transport::Transport::parse(flag.as_deref().or(st.transport.as_deref()).unwrap_or("auto"))
 }
 
 fn ask_code() -> Result<Secret> {
@@ -160,7 +180,7 @@ async fn real_main() -> Result<i32> {
             server::run(&bind, token, no_udp, http).await?;
             Ok(0)
         }
-        Cmd::Host { listen, relay, relay_token, stdio, shell, no_direct, no_ssh_setup, ssh_key } => {
+        Cmd::Host { listen, relay, relay_token, transport, stdio, shell, no_direct, no_ssh_setup, ssh_key } => {
             if let (Some(k), false) = (&ssh_key, stdio) {
                 match authkey::add(k) {
                     Ok((p, n)) => eprintln!("ZaliConnector: ssh-ключ {} ({})", if n > 0 { "добавлен" } else { "уже был" }, p.display()),
@@ -173,27 +193,29 @@ async fn real_main() -> Result<i32> {
                 (None, None, false) => Some(st.relay_or_default()),
                 _ => relay,
             };
-            let relay_token = relay_token.or(st.token);
+            let relay_token = relay_token.or(st.token.clone());
+            let transport = pick_transport(transport, &st)?;
             if !stdio && !no_ssh_setup {
                 ssh_setup::spawn();
             }
-            host::run(host::Opts { listen, relay, relay_token, stdio, shell, no_direct }).await?;
+            host::run(host::Opts { listen, relay, relay_token, transport, stdio, shell, no_direct }).await?;
             Ok(0)
         }
-        Cmd::Connect { target, relay, relay_token, code, no_direct, forward } => {
+        Cmd::Connect { target, relay, relay_token, transport, code, no_direct, forward } => {
             let fwd = forward.iter().map(|f| tunnel::parse_forward(f)).collect::<Result<Vec<_>>>()?;
             let mode = if fwd.is_empty() { client::Mode::Shell } else { client::Mode::Forward(fwd) };
             let st = config::load_settings();
             let is_code = |t: &str| t.starts_with("zc1-") && !t.contains('@');
             let use_relay = relay.is_some() || target.as_deref().is_none_or(is_code);
             if use_relay {
+                let transport = pick_transport(transport, &st)?;
                 let relay = relay.unwrap_or_else(|| st.relay_or_default());
                 let token = relay_token.or(st.token);
                 let secret = match code.or(target) {
                     Some(c) => Secret::parse(&c)?,
                     None => ask_code()?,
                 };
-                client::relay(&relay, token.as_deref(), &secret, no_direct, &mode).await
+                client::relay(&relay, transport, token.as_deref(), &secret, no_direct, &mode).await
             } else {
                 let mut target = target.unwrap();
                 let mut code = code;
@@ -230,7 +252,7 @@ async fn real_main() -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Ssh { remote_zc, relay, relay_token, no_direct, https, remote_port, dest, ssh_args } => {
+        Cmd::Ssh { remote_zc, relay, relay_token, transport, no_direct, https, remote_port, dest, ssh_args } => {
             let (user, host) = match dest.rsplit_once('@') {
                 Some((u, h)) => (u.to_string(), h.to_string()),
                 None => (String::new(), dest.clone()),
@@ -240,6 +262,7 @@ async fn real_main() -> Result<i32> {
                     anyhow::bail!("укажите пользователя на хосте: zc ssh пользователь@{host}");
                 }
                 let st = config::load_settings();
+                let transport = pick_transport(transport, &st)?;
                 let relay = relay.unwrap_or_else(|| st.relay_or_default());
                 let token = relay_token.or(st.token);
                 let secret = Secret::parse(&host)?;
@@ -254,25 +277,30 @@ async fn real_main() -> Result<i32> {
                     cmd: ssh_args.iter().skip_while(|a| *a != "--").skip(1).cloned().collect(),
                     remote_port,
                 });
-                client::relay(&relay, token.as_deref(), &secret, no_direct, &mode).await
+                client::relay(&relay, transport, token.as_deref(), &secret, no_direct, &mode).await
             } else {
                 client::ssh(&dest, &ssh_args, &remote_zc).await
             }
         }
-        Cmd::Config { relay, token } => {
+        Cmd::Config { relay, token, transport } => {
             let mut st = config::load_settings();
-            if relay.is_some() || token.is_some() {
-                if relay.is_some() {
-                    st.relay = relay;
+            if relay.is_some() || token.is_some() || transport.is_some() {
+                if let Some(r) = relay {
+                    transport::Relay::parse(&r)?;
+                    st.relay = Some(r);
                 }
                 if token.is_some() {
                     st.token = token;
+                }
+                if let Some(t) = transport {
+                    st.transport = Some(transport::Transport::parse(&t)?.name().to_string());
                 }
                 config::save_settings(&st)?;
                 println!("сохранено");
             }
             println!("релей: {}{}", st.relay_or_default(), if st.relay.is_none() { " (по умолчанию)" } else { "" });
             println!("токен: {}", if st.token.is_some() { "задан" } else { "не задан" });
+            println!("транспорт: {}", st.transport.as_deref().unwrap_or("auto (по умолчанию)"));
             Ok(0)
         }
         Cmd::Code { new } => {

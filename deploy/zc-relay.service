@@ -9,6 +9,7 @@ EnvironmentFile=/etc/zc/relay.env
 # ключ сервера для `zc ssh --https` и known_hosts лежат в /var/lib/zc (XDG_CONFIG_HOME/zc)
 Environment=XDG_CONFIG_HOME=/var/lib/zc
 StateDirectory=zc
+# --http: вход за nginx на 443 — релей по WebSocket (zc host/connect --transport wss) и `zc ssh --https`
 ExecStart=/usr/local/bin/zc server --bind 0.0.0.0:7777 --http 127.0.0.1:7780
 Restart=always
 RestartSec=2

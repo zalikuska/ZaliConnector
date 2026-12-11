@@ -7,6 +7,10 @@
 //!
 //! Протокол после `101 Switching Protocols` (строки, затем обычные кадры сессии без шифрования):
 //!   клиент → `ZCW1 <пользователь> <порт sshd> <код> [токен]`   ← `OK <заметка>` или `ERR <причина>`
+//!
+//! Кроме того, здесь же работает **обычный релей по 443**: запрос `GET /zc` с `Upgrade: websocket`,
+//! внутри WebSocket — тот же протокол `ZC1 HOST|CONNECT`, что и на порту 7777 (сквозное шифрование
+//! клиент ↔ хост сохраняется, сервер видит только шифртекст). Для этого ssh-ключ сервера не нужен.
 
 use crate::proto::*;
 use crate::punch::{self, Role};
@@ -15,7 +19,7 @@ use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
@@ -45,9 +49,23 @@ fn ensure_key() -> Result<String> {
 }
 
 pub async fn spawn(addr: &str, st: Arc<State>) -> Result<()> {
-    let pubkey = ensure_key()?;
+    // без ssh-keygen не работает только `zc ssh --https`; релей по websocket работает всё равно
+    let pubkey = match ensure_key() {
+        Ok(k) => Some(k),
+        Err(e) => {
+            eprintln!("ZaliConnector: `zc ssh --https` выключен: {e:#}");
+            None
+        }
+    };
     let l = TcpListener::bind(addr).await.with_context(|| format!("не могу занять {addr}"))?;
-    eprintln!("ZaliConnector: https-вход (ssh через сервер) на {addr}; ключ сервера: {}", pubkey.split_whitespace().nth(1).map(|b| &b[b.len().saturating_sub(16)..]).unwrap_or(""));
+    eprintln!(
+        "ZaliConnector: https-вход на {addr} (релей по websocket{})",
+        pubkey
+            .as_deref()
+            .and_then(|k| k.split_whitespace().nth(1))
+            .map(|b| format!(" + ssh через сервер, ключ …{}", &b[b.len().saturating_sub(16)..]))
+            .unwrap_or_default()
+    );
     let sem = Arc::new(Semaphore::new(MAX_SESSIONS));
     tokio::spawn(async move {
         loop {
@@ -62,7 +80,7 @@ pub async fn spawn(addr: &str, st: Arc<State>) -> Result<()> {
                     let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n").await;
                     return;
                 };
-                if let Err(e) = handle(s, &st, &pubkey).await {
+                if let Err(e) = handle(s, &st, pubkey.as_deref()).await {
                     eprintln!("[web {peer}] {e:#}");
                 }
             });
@@ -91,27 +109,60 @@ fn valid_user(u: &str) -> bool {
         && u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '\\' | '$' | '@'))
 }
 
-async fn handle(mut s: TcpStream, st: &State, pubkey: &str) -> Result<()> {
+async fn handle(mut s: TcpStream, st: &State, pubkey: Option<&str>) -> Result<()> {
     keepalive(&s);
     let head = timeout(Duration::from_secs(10), read_headers(&mut s)).await.context("таймаут")??;
-    let lower = head.to_ascii_lowercase();
-    if !head.starts_with("GET /zc ") || !lower.contains("upgrade: zc") {
+    let upgrade = crate::ws::header(&head, "upgrade").unwrap_or("").to_ascii_lowercase();
+    if !head.starts_with("GET /zc ") || !(upgrade == "zc" || upgrade == "websocket") {
         s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
         return Ok(());
     }
+    if upgrade == "websocket" {
+        let Some(key) = crate::ws::header(&head, "sec-websocket-key") else {
+            s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+            return Ok(());
+        };
+        let resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+            crate::ws::accept_key(key)
+        );
+        s.write_all(resp.as_bytes()).await?;
+        let mut ws = crate::ws::WsStream::new(s, false);
+        let line = timeout(Duration::from_secs(10), read_line(&mut ws)).await.context("таймаут приветствия")??;
+        if line.starts_with("ZC1 ") {
+            return crate::server::handle_line(ws, &line, st, crate::server::hold_ws).await;
+        }
+        return ssh_via_server(ws, &line, st, pubkey).await;
+    }
     s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: zc\r\nConnection: Upgrade\r\n\r\n").await?;
-
     let line = timeout(Duration::from_secs(10), read_line(&mut s)).await.context("таймаут приветствия")??;
-    let prep = match prepare(&line, st, pubkey).await {
+    if line.starts_with("ZC1 ") {
+        return crate::server::handle_line(s, &line, st, crate::server::Waiting::Tcp).await;
+    }
+    ssh_via_server(s, &line, st, pubkey).await
+}
+
+/// `ZCW1 …`: сервер сам заходит на хост по ssh и отдаёт терминал (см. описание модуля).
+async fn ssh_via_server<S>(mut s: S, line: &str, st: &State, pubkey: Option<&str>) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let prep = match pubkey.context("на сервере выключен вход по ssh (нет ssh-keygen)") {
+        Ok(k) => prepare(line, st, k).await,
+        Err(e) => Err(e),
+    };
+    let prep = match prep {
         Ok(p) => p,
         Err(e) => {
             let msg = format!("{e:#}").replace('\n', " ");
             let _ = s.write_all(format!("ERR {msg}\n").as_bytes()).await;
+            let _ = s.flush().await;
             return Err(e);
         }
     };
     s.write_all(format!("OK {}\n", prep.note).as_bytes()).await?;
-    let (cr, cw) = s.into_split();
+    s.flush().await?;
+    let (cr, cw) = tokio::io::split(s);
     let res = crate::host::serve_command(cr, cw, Crypto::plain(), &prep.secret, prep.argv).await;
     prep.leg.abort(); // сессия кончилась — закрываем туннель (и соединение с хостом)
     res
@@ -142,8 +193,7 @@ async fn prepare(line: &str, st: &State, pubkey: &str) -> Result<Prep> {
 
     // сервер сам становится клиентом zc для хоста: рукопожатие, ключ, туннель к sshd
     let host = st.take_host(&secret.room()).await.context("хост с таким кодом сейчас не подключён к релею")?;
-    keepalive(&host);
-    let (mut hr, mut hw) = host.into_split();
+    let (mut hr, mut hw) = tokio::io::split(host);
     let crypto = timeout(Duration::from_secs(10), handshake_initiator(&mut hr, &mut hw, &secret))
         .await
         .context("хост не ответил")?

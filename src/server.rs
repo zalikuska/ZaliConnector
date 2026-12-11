@@ -4,26 +4,44 @@
 //! Протокол (строки):
 //!   host   → `ZC1 HOST <room> [token]`     ← `OK`, позже `GO` когда пришёл клиент
 //!   client → `ZC1 CONNECT <room> [token]`  ← `OK` или `ERR <причина>`
+//!
+//! Тот же протокол идёт и по TCP (порт 7777), и внутри WebSocket на 443 (`--http` за nginx,
+//! см. web.rs); хост и клиент могут прийти разными способами — релей их всё равно сведёт.
 
 use crate::proto::{keepalive, read_line};
+use crate::transport::BoxStream;
+use crate::ws::WsStream;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 const MAX_PER_ROOM: usize = 8;
 const MAX_TOTAL: usize = 4096;
 
+/// Хост, ожидающий клиента.
+pub(crate) enum Waiting {
+    /// по TCP: живость проверяется чтением без блокировки
+    Tcp(TcpStream),
+    /// по WebSocket: соединение держит своя задача (отвечает на ping), отдаёт его по запросу
+    Ws(mpsc::Sender<oneshot::Sender<BoxStream>>),
+}
+
 pub struct State {
     pub(crate) token: Option<String>,
-    waiting: Mutex<HashMap<String, VecDeque<TcpStream>>>,
+    waiting: Mutex<HashMap<String, VecDeque<Waiting>>>,
 }
 
 impl State {
-    pub(crate) fn push(&self, room: String, s: TcpStream) -> bool {
+    pub(crate) fn new(token: Option<String>) -> Self {
+        State { token, waiting: Mutex::new(HashMap::new()) }
+    }
+
+    pub(crate) fn push(&self, room: String, s: Waiting) -> bool {
         let mut m = self.waiting.lock().unwrap();
         if m.values().map(|q| q.len()).sum::<usize>() >= MAX_TOTAL {
             return false;
@@ -36,7 +54,7 @@ impl State {
         true
     }
 
-    fn pop(&self, room: &str) -> Option<TcpStream> {
+    fn pop(&self, room: &str) -> Option<Waiting> {
         let mut m = self.waiting.lock().unwrap();
         let q = m.get_mut(room)?;
         let s = q.pop_back(); // свежие соединения живее
@@ -49,21 +67,56 @@ impl State {
 
 impl State {
     /// Забирает живого ожидающего хоста комнаты и будит его (`GO`).
-    pub(crate) async fn take_host(&self, room: &str) -> Option<TcpStream> {
+    pub(crate) async fn take_host(&self, room: &str) -> Option<BoxStream> {
         loop {
-            let mut h = self.pop(room)?;
-            // живой ли ожидающий хост? (EOF/ошибка = мёртв, WouldBlock = жив)
-            let mut b = [0u8; 1];
-            match h.try_read(&mut b) {
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                _ => continue,
+            match self.pop(room)? {
+                Waiting::Tcp(mut h) => {
+                    // живой ли ожидающий хост? (EOF/ошибка = мёртв, WouldBlock = жив)
+                    let mut b = [0u8; 1];
+                    match h.try_read(&mut b) {
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                        _ => continue,
+                    }
+                    if h.write_all(b"GO\n").await.is_err() {
+                        continue;
+                    }
+                    return Some(Box::new(h));
+                }
+                Waiting::Ws(tx) => {
+                    let (otx, orx) = oneshot::channel();
+                    if tx.send(otx).await.is_err() {
+                        continue; // задача уже кончилась: хост отвалился
+                    }
+                    match orx.await {
+                        Ok(s) => return Some(s),
+                        Err(_) => continue,
+                    }
+                }
             }
-            if h.write_all(b"GO\n").await.is_err() {
-                continue;
-            }
-            return Some(h);
         }
     }
+}
+
+/// Держит ожидающего WebSocket-хоста: читает (так обрабатываются ping/pong и замечается обрыв),
+/// а когда приходит клиент — пишет `GO` и отдаёт соединение.
+pub(crate) fn hold_ws(ws: WsStream<TcpStream>) -> Waiting {
+    let (tx, mut rx) = mpsc::channel::<oneshot::Sender<BoxStream>>(1);
+    tokio::spawn(async move {
+        let mut ws = ws;
+        let mut b = [0u8; 64];
+        tokio::select! {
+            req = rx.recv() => {
+                let Some(req) = req else { return }; // вытеснен из очереди
+                if ws.write_all(b"GO\n").await.is_err() || ws.flush().await.is_err() {
+                    return;
+                }
+                let _ = req.send(Box::new(ws));
+            }
+            // до GO хост ничего не шлёт: данные или EOF = соединение больше не годится
+            _ = ws.read(&mut b) => {}
+        }
+    });
+    Waiting::Ws(tx)
 }
 
 pub async fn run(bind: &str, token: Option<String>, no_udp: bool, http: Option<String>) -> Result<()> {
@@ -87,7 +140,7 @@ pub async fn run(bind: &str, token: Option<String>, no_udp: bool, http: Option<S
             }
         });
     }
-    let st = Arc::new(State { token, waiting: Mutex::new(HashMap::new()) });
+    let st = Arc::new(State::new(token));
     if let Some(addr) = http {
         crate::web::spawn(&addr, st.clone()).await?;
     }
@@ -114,14 +167,24 @@ async fn handle(mut s: TcpStream, st: &State) -> Result<()> {
     let line = timeout(Duration::from_secs(10), read_line(&mut s))
         .await
         .context("таймаут приветствия")??;
+    handle_line(s, &line, st, Waiting::Tcp).await
+}
+
+/// Обрабатывает приветствие `ZC1 …` (уже прочитанное) на соединении `s`.
+/// `wait` превращает соединение хоста в ожидающего (по-разному для TCP и WebSocket).
+pub(crate) async fn handle_line<S, F>(mut s: S, line: &str, st: &State, wait: F) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    F: FnOnce(S) -> Waiting,
+{
     let p: Vec<&str> = line.split_whitespace().collect();
     if p.len() < 3 || p[0] != "ZC1" || p[2].len() > 64 || !p[2].chars().all(|c| c.is_ascii_hexdigit()) {
-        s.write_all(b"ERR bad request\n").await?;
+        err(&mut s, b"ERR bad request\n").await?;
         return Ok(());
     }
     if let Some(tok) = &st.token {
         if p.get(3) != Some(&tok.as_str()) {
-            s.write_all(b"ERR unauthorized\n").await?;
+            err(&mut s, b"ERR unauthorized\n").await?;
             return Ok(());
         }
     }
@@ -129,19 +192,30 @@ async fn handle(mut s: TcpStream, st: &State) -> Result<()> {
     match p[1] {
         "HOST" => {
             s.write_all(b"OK\n").await?;
-            if !st.push(room, s) {
+            s.flush().await?;
+            if !st.push(room, wait(s)) {
                 eprintln!("слишком много ожидающих хостов, соединение отброшено");
             }
         }
         "CONNECT" => {
             let Some(mut host) = st.take_host(&room).await else {
-                s.write_all(b"ERR host offline\n").await?;
+                err(&mut s, b"ERR host offline\n").await?;
                 return Ok(());
             };
             s.write_all(b"OK\n").await?;
+            s.flush().await?;
             let _ = tokio::io::copy_bidirectional(&mut s, &mut host).await;
+            let _ = s.shutdown().await;
+            let _ = host.shutdown().await;
         }
-        _ => s.write_all(b"ERR bad request\n").await?,
+        _ => err(&mut s, b"ERR bad request\n").await?,
     }
+    Ok(())
+}
+
+async fn err<S: AsyncWrite + Unpin>(s: &mut S, msg: &[u8]) -> Result<()> {
+    s.write_all(msg).await?;
+    s.flush().await?;
+    let _ = s.shutdown().await;
     Ok(())
 }

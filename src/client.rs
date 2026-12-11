@@ -3,10 +3,10 @@
 
 use crate::proto::*;
 use crate::punch::{self, Direct, Role};
+use crate::transport::{dial, Relay, Transport};
 use anyhow::{bail, Context, Result};
 use std::io::IsTerminal;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -34,11 +34,16 @@ pub async fn direct(addr: &str, secret: &Secret, mode: &Mode) -> Result<i32> {
     session(r, w, crypto, mode).await
 }
 
-pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: bool, mode: &Mode) -> Result<i32> {
-    let addr = with_port(addr, DEFAULT_RELAY_PORT);
-    let mut s = connect_tcp(&addr).await?;
+pub async fn relay(relay: &str, transport: Transport, token: Option<&str>, secret: &Secret, no_direct: bool, mode: &Mode) -> Result<i32> {
+    let rel = Relay::parse(relay)?;
+    let (mut s, via) = dial(&rel, transport).await.context("не удалось подключиться к релею")?;
+    if via == Transport::Wss {
+        eprintln!("[zc: к релею по 443 (websocket)]");
+    }
+    let addr = rel.tcp_addr.clone(); // для UDP-запроса внешнего адреса при пробивке NAT
     let tok = token.map(|t| format!(" {t}")).unwrap_or_default();
     s.write_all(format!("ZC1 CONNECT {}{tok}\n", secret.room()).as_bytes()).await?;
+    s.flush().await?;
     let l = timeout(Duration::from_secs(15), read_line(&mut s))
         .await
         .context("релей не отвечает")??;
@@ -47,7 +52,7 @@ pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: 
         "ERR host offline" => bail!("хост с таким кодом сейчас не подключён к релею"),
         other => bail!("релей отказал: {other}"),
     }
-    let (mut r, mut w) = s.into_split();
+    let (mut r, mut w) = tokio::io::split(s);
     let crypto = handshake_initiator(&mut r, &mut w, secret).await?;
 
     // пробуем пробить NAT и уйти с релея на прямое соединение
@@ -75,35 +80,17 @@ pub async fn relay(addr: &str, token: Option<&str>, secret: &Secret, no_direct: 
 /// `zc ssh --https пользователь@КОД`: HTTPS до сервера, дальше сервер сам заходит на хост по ssh
 /// (со своим ключом, который ставится на хост автоматически). Сервер видит сессию целиком.
 pub async fn web(user: &str, port: u16, code: &str, token: Option<&str>, relay: &str) -> Result<i32> {
-    let hostname = relay.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(relay);
-    let plain = std::env::var_os("ZC_HTTPS_PLAIN").is_some(); // только для тестов: без TLS
-    let addr = std::env::var("ZC_HTTPS_ADDR").unwrap_or_else(|_| format!("{hostname}:443"));
-    let tcp = connect_tcp(&addr).await?;
-    if plain {
-        web_session(tcp, hostname, user, port, code, token).await
-    } else {
-        use quinn::rustls::{self, pki_types::ServerName};
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let name = ServerName::try_from(hostname.to_string()).context("плохое имя сервера")?;
-        let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg))
-            .connect(name, tcp)
-            .await
-            .context("TLS-соединение с сервером не удалось")?;
-        web_session(tls, hostname, user, port, code, token).await
-    }
+    let rel = Relay::parse(relay)?;
+    let s = crate::transport::https_stream(&rel.host, rel.wss_port).await?;
+    web_session(s, &rel.host, &rel.path, user, port, code, token).await
 }
 
-async fn web_session<S>(s: S, host: &str, user: &str, port: u16, code: &str, token: Option<&str>) -> Result<i32>
+async fn web_session<S>(s: S, host: &str, path: &str, user: &str, port: u16, code: &str, token: Option<&str>) -> Result<i32>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut r, mut w) = tokio::io::split(s);
-    w.write_all(format!("GET /zc HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: zc\r\n\r\n").as_bytes()).await?;
+    w.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: zc\r\n\r\n").as_bytes()).await?;
     let status = timeout(Duration::from_secs(15), read_line(&mut r)).await.context("сервер не отвечает")??;
     if !status.contains(" 101 ") {
         bail!("сервер не поддерживает вход по https ({status}) — на сервере нужен zc server --http и обновлённый nginx");

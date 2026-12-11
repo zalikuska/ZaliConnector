@@ -60,6 +60,8 @@ pub const DEFAULT_RELAY: &str = "zc.zalikus.org";
 pub struct Settings {
     pub relay: Option<String>,
     pub token: Option<String>,
+    /// auto | tcp | wss
+    pub transport: Option<String>,
 }
 
 impl Settings {
@@ -85,6 +87,7 @@ pub fn load_settings() -> Settings {
                 match k.trim() {
                     "relay" => st.relay = Some(v.to_string()),
                     "token" => st.token = Some(v.to_string()),
+                    "transport" => st.transport = Some(v.to_string()),
                     _ => {}
                 }
             }
@@ -103,6 +106,9 @@ pub fn save_settings(st: &Settings) -> Result<()> {
     }
     if let Some(t) = &st.token {
         writeln!(f, "token={t}")?;
+    }
+    if let Some(t) = &st.transport {
+        writeln!(f, "transport={t}")?;
     }
     Ok(())
 }

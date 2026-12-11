@@ -1,7 +1,8 @@
 //! Хост: раздаёт шелл (в PTY) клиентам — напрямую, через релей или через stdio (ssh).
 
 use crate::proto::*;
-use crate::punch::{self, Direct, Role};
+use crate::punch::{self, debug, Direct, Role};
+use crate::transport::{dial, BoxStream, Relay, Transport};
 use anyhow::{bail, Context, Result};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
@@ -16,6 +17,7 @@ pub struct Opts {
     pub listen: Option<String>,
     pub relay: Option<String>,
     pub relay_token: Option<String>,
+    pub transport: Transport,
     pub stdio: bool,
     pub shell: Option<String>,
     pub no_direct: bool,
@@ -87,17 +89,19 @@ pub async fn run(o: Opts) -> Result<()> {
     }
 
     if let Some(relay) = o.relay {
-        let relay = with_port(&relay, DEFAULT_RELAY_PORT);
+        let rel = Relay::parse(&relay)?;
         let st = crate::config::load_settings();
-        if relay == with_port(&st.relay_or_default(), DEFAULT_RELAY_PORT) {
+        let same = Relay::parse(&st.relay_or_default()).map(|d| d.key() == rel.key()).unwrap_or(false);
+        if same {
             eprintln!("  через релей: zc connect {code}");
         } else {
             eprintln!("  через релей: zc connect --relay {relay} {code}");
         }
         let cfg = cfg.clone();
         let token = o.relay_token;
-        let info = Arc::new(RelayInfo { addr: relay.clone(), direct: !o.no_direct });
-        tokio::spawn(async move { relay_loop(relay, token, cfg, info).await });
+        let info = Arc::new(RelayInfo { addr: rel.tcp_addr.clone(), direct: !o.no_direct });
+        let transport = o.transport;
+        tokio::spawn(async move { relay_loop(rel, transport, token, cfg, info).await });
     }
     eprintln!("  по ssh:      zc ssh пользователь@этот-комп   (нужен zc и здесь)");
     eprintln!("Ctrl+C — остановить.");
@@ -112,7 +116,11 @@ fn port_of(addr: &str) -> &str {
 
 async fn handle_tcp(stream: TcpStream, cfg: &Cfg, peer: String, relay: Option<&RelayInfo>) -> Result<()> {
     keepalive(&stream);
-    let (mut r, mut w) = stream.into_split();
+    handle_stream(Box::new(stream), cfg, peer, relay).await
+}
+
+async fn handle_stream(stream: BoxStream, cfg: &Cfg, peer: String, relay: Option<&RelayInfo>) -> Result<()> {
+    let (mut r, mut w) = tokio::io::split(stream);
     let crypto = timeout(Duration::from_secs(10), handshake_responder(&mut r, &mut w, &cfg.secret))
         .await
         .context("таймаут рукопожатия")??;
@@ -142,24 +150,37 @@ async fn handle_tcp(stream: TcpStream, cfg: &Cfg, peer: String, relay: Option<&R
 
 // ------------------------------------------------------------------- релей
 
-async fn relay_loop(addr: String, token: Option<String>, cfg: Arc<Cfg>, info: Arc<RelayInfo>) {
+async fn relay_loop(rel: Relay, pref: Transport, token: Option<String>, cfg: Arc<Cfg>, info: Arc<RelayInfo>) {
     let mut backoff = 1u64;
-    let mut announced = false;
+    let mut announced: Option<Transport> = None;
+    // в auto запоминаем способ, который сработал, чтобы не перебирать каждый раз
+    let mut sticky = pref;
     loop {
-        match register(&addr, &token, &cfg.secret, !announced).await {
-            Ok(stream) => {
-                announced = true;
+        match register(&rel, sticky, &token, &cfg.secret, announced).await {
+            Ok((stream, via)) => {
+                announced = Some(via);
                 backoff = 1;
                 let cfg = cfg.clone();
                 let info = info.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = handle_tcp(stream, &cfg, "relay".into(), Some(&info)).await {
+                    if let Err(e) = handle_stream(stream, &cfg, "relay".into(), Some(&info)).await {
                         eprintln!("[relay] {e:#}");
                     }
                 });
             }
-            Err(e) => {
-                announced = false;
+            Err(Reg::Dropped(via, e)) => {
+                // релей (или прокси по дороге) закрыл простаивающее соединение — встаём в очередь заново
+                debug(&format!("релей закрыл ожидание ({}): {e:#}", via.name()));
+                if pref == Transport::Auto {
+                    sticky = via;
+                }
+                announced = Some(via);
+                backoff = 1;
+                sleep(Duration::from_millis(300)).await;
+            }
+            Err(Reg::Failed(e)) => {
+                announced = None;
+                sticky = pref;
                 eprintln!("релей: {e:#} (повтор через {backoff}с)");
                 sleep(Duration::from_secs(backoff)).await;
                 backoff = (backoff * 2).min(30);
@@ -168,27 +189,40 @@ async fn relay_loop(addr: String, token: Option<String>, cfg: Arc<Cfg>, info: Ar
     }
 }
 
+enum Reg {
+    /// не удалось встать в очередь
+    Failed(anyhow::Error),
+    /// встали в очередь, но соединение оборвалось до прихода клиента
+    Dropped(Transport, anyhow::Error),
+}
+
 /// Встаёт в очередь на релее и ждёт, пока придёт клиент.
-async fn register(addr: &str, token: &Option<String>, secret: &Secret, announce: bool) -> Result<TcpStream> {
-    let mut s = timeout(Duration::from_secs(10), TcpStream::connect(addr))
-        .await
-        .context("таймаут подключения")?
-        .with_context(|| format!("не могу подключиться к {addr}"))?;
-    keepalive(&s);
+async fn register(rel: &Relay, pref: Transport, token: &Option<String>, secret: &Secret, announced: Option<Transport>) -> std::result::Result<(BoxStream, Transport), Reg> {
+    let (mut s, via) = dial(rel, pref).await.map_err(Reg::Failed)?;
     let tok = token.as_deref().map(|t| format!(" {t}")).unwrap_or_default();
-    s.write_all(format!("ZC1 HOST {}{tok}\n", secret.room()).as_bytes()).await?;
-    let l = timeout(Duration::from_secs(10), read_line(&mut s)).await.context("релей молчит")??;
-    if l != "OK" {
-        bail!("релей отказал: {l}");
+    let hello = async {
+        s.write_all(format!("ZC1 HOST {}{tok}\n", secret.room()).as_bytes()).await?;
+        s.flush().await?;
+        let l = timeout(Duration::from_secs(10), read_line(&mut s)).await.context("релей молчит")??;
+        if l != "OK" {
+            bail!("релей отказал: {l}");
+        }
+        anyhow::Ok(())
+    };
+    hello.await.map_err(Reg::Failed)?;
+    if announced != Some(via) {
+        let how = if via == Transport::Wss { " по 443 (websocket)" } else { "" };
+        eprintln!("  релей: подключён{how}, жду клиентов");
     }
-    if announce {
-        eprintln!("  релей: подключён, жду клиентов");
+    let since = std::time::Instant::now();
+    match read_line(&mut s).await {
+        // блокируется, пока не придёт клиент
+        Ok(l) if l == "GO" => Ok((s, via)),
+        Ok(l) => Err(Reg::Failed(anyhow::anyhow!("неожиданный ответ релея: {l}"))),
+        // сразу оборвалось — это не простой, а проблема: повторяем с паузой
+        Err(e) if since.elapsed() < Duration::from_secs(5) => Err(Reg::Failed(e.context("релей закрыл соединение"))),
+        Err(e) => Err(Reg::Dropped(via, e)),
     }
-    let l = read_line(&mut s).await?; // блокируется, пока не придёт клиент
-    if l != "GO" {
-        bail!("неожиданный ответ релея: {l}");
-    }
-    Ok(s)
 }
 
 // ------------------------------------------------------------------- сессия

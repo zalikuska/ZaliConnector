@@ -171,6 +171,28 @@ zc config --transport wss                     # запомнить способ 
 На релее это включается тем же `zc server --http 127.0.0.1:7780` за nginx, что и `zc ssh --https`
 (`location = /zc` из `deploy/nginx/zc.conf` уже пропускает WebSocket). Для релея по 443 `openssh-client` не нужен.
 
+## Фоновый сервис (переживает перезагрузку)
+
+`zc host` можно поставить как сервис: он стартует сам, перезапускается при падении и работает без открытого терминала.
+
+```bash
+zc service install                              # обычный zc host: релей из `zc config`
+zc service install --listen 0.0.0.0:7722        # и прямой порт (всё после install уходит в zc host)
+zc service status                               # установлен / запущен / автозапуск
+zc service restart | stop | start | uninstall
+zc code                                         # код доступа (тот же, что в логе сервиса)
+```
+
+- **macOS:** LaunchAgent `~/Library/LaunchAgents/org.zalikus.zc.plist`, лог `~/Library/Logs/zc-host.log` (права 600, там код доступа).
+  Сервис стартует при **входе в пользователя** в систему. Если нужен старт до входа, включите автологин в настройках macOS.
+- **Linux:** systemd user unit `~/.config/systemd/user/zc.service`, логи: `journalctl --user -u zc.service`.
+  Установка также включает *linger*, поэтому сервис стартует после перезагрузки без входа. Если `loginctl enable-linger` не сработал, выполните `sudo loginctl enable-linger $USER`.
+- Сервис работает от вашего пользователя (не root): шелл хоста — это шелл того, кто его установил. Запускать с `sudo` нельзя.
+- Токен релея в файлы сервиса не попадает: он берётся из `~/.config/zc/config`. Поэтому `--relay-token` в `zc service install` не принимается.
+- Переменные окружения шелла (`HTTPS_PROXY`, `ZC_PROXY`, `ZC_CA_FILE`, `ZC_TRANSPORT` и т.п.) сервису не передаются: прокси с логином в файлы сервиса не попадают. Если нужен прокси, запускайте `zc host` вручную.
+- Переустановка после обновления: `zc service restart` (или повторный `install.sh` — он перезапускает установленный сервис).
+- Windows пока не поддерживается: для автозапуска там можно использовать `zc host` вручную или Планировщик задач.
+
 ## Безопасность
 
 - Прямой, релейный и пробитый (QUIC) режимы: Noise `NNpsk0_25519_ChaChaPoly_BLAKE2s`

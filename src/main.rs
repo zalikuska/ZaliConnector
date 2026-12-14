@@ -5,6 +5,7 @@ mod host;
 mod proto;
 mod punch;
 mod server;
+mod service;
 mod ssh_setup;
 mod transport;
 mod tunnel;
@@ -141,6 +142,11 @@ enum Cmd {
         /// Способ подключения к релею по умолчанию: auto, tcp или wss (443)
         #[arg(long)]
         transport: Option<String>,
+    },
+    /// Фоновый сервис `zc host`: стартует при входе в систему, перезапускается и переживает перезагрузку.
+    Service {
+        #[command(subcommand)]
+        action: service::Action,
     },
     /// Показать код доступа этого хоста (или создать новый с --new).
     Code {
@@ -303,6 +309,7 @@ async fn real_main() -> Result<i32> {
             println!("транспорт: {}", st.transport.as_deref().unwrap_or("auto (по умолчанию)"));
             Ok(0)
         }
+        Cmd::Service { action } => service::run(action),
         Cmd::Code { new } => {
             println!("{}", config::load_or_create_secret(new)?.code());
             Ok(0)

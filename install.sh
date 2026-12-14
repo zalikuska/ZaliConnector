@@ -83,6 +83,8 @@ fi
 if [ -n "${ZC_SSH_KEY:-}" ]; then
   "$dir/zc" authorize "$ZC_SSH_KEY" && say "✓ ssh-ключ добавлен в authorized_keys" || say "! ssh-ключ не добавлен"
 fi
+# если фоновый сервис уже установлен — перезапускаем его на новой версии (иначе работает старый бинарник)
+if "$dir/zc" service restart >/dev/null 2>&1; then say "✓ фоновый сервис перезапущен на новой версии"; fi
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) say "! $dir нет в PATH. Добавьте в ~/.zshrc или ~/.bashrc:"

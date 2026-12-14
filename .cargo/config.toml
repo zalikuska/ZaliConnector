@@ -1,0 +1,4 @@
+# Windows: статически линкуем C-рантайм (VCRUNTIME140), чтобы zc.exe запускался
+# на машинах без «Visual C++ Redistributable» (иначе молча падает с кодом 0xC0000135).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

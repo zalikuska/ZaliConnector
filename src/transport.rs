@@ -5,11 +5,13 @@
 //!   `host[:порт]`              — как раньше; порт TCP по умолчанию 7777, для wss берётся host:443
 //!   `wss://host[:порт][/путь]` — только WebSocket (порт 443, путь /zc по умолчанию); `https://` — то же
 //!   `tcp://host[:порт]`        — только TCP
+//!   `noise://host[:порт]`      — только защищённый ws:// на порту 80 (см. noiserelay.rs)
 //!
 //! Режим (`--transport`, `ZC_TRANSPORT`, `zc config --transport`):
 //!   `auto` (по умолчанию) — TCP, а если не вышло за несколько секунд — wss; если для релея задан
 //!                           HTTPS-прокси, наоборот: сначала wss через прокси, потом TCP;
-//!   `tcp`, `wss`          — только этот способ.
+//!                           в конце — noise (порт 80, ключ релея проверяется в рукопожатии);
+//!   `tcp`, `wss`, `noise` — только этот способ.
 
 use crate::proto::{keepalive, read_line, with_port, DEFAULT_RELAY_PORT};
 use anyhow::{anyhow, bail, Context, Result};
@@ -32,6 +34,8 @@ pub enum Transport {
     Auto,
     Tcp,
     Wss,
+    /// ws:// на порту 80 поверх Noise с проверкой ключа релея (см. noiserelay.rs)
+    Noise,
 }
 
 impl Transport {
@@ -40,7 +44,8 @@ impl Transport {
             "" | "auto" => Transport::Auto,
             "tcp" | "7777" => Transport::Tcp,
             "wss" | "ws" | "https" | "443" | "websocket" => Transport::Wss,
-            other => bail!("неизвестный транспорт «{other}» (auto, tcp или wss)"),
+            "noise" | "ws80" | "80" => Transport::Noise,
+            other => bail!("неизвестный транспорт «{other}» (auto, tcp, wss или noise)"),
         })
     }
 
@@ -49,9 +54,14 @@ impl Transport {
             Transport::Auto => "auto",
             Transport::Tcp => "tcp",
             Transport::Wss => "wss",
+            Transport::Noise => "noise",
         }
     }
 }
+
+/// Порт и путь для транспорта `noise` (ws:// на 80, отдельный путь от `/zc`).
+pub const NOISE_PORT: u16 = 80;
+pub const NOISE_WS_PATH: &str = "/zn";
 
 /// Куда подключаться к релею по каждому из способов.
 #[derive(Clone, Debug)]
@@ -62,7 +72,9 @@ pub struct Relay {
     pub host: String,
     pub wss_port: u16,
     pub path: String,
-    /// способ, заданный схемой в адресе (`wss://`, `tcp://`)
+    /// host:порт для транспорта `noise` (по умолчанию host:80)
+    pub noise_addr: String,
+    /// способ, заданный схемой в адресе (`wss://`, `tcp://`, `noise://`)
     pub forced: Option<Transport>,
 }
 
@@ -101,17 +113,27 @@ impl Relay {
         }
         let (host, port) = split_host_port(hostport);
         let tcp_default = join_host_port(&host, DEFAULT_RELAY_PORT);
+        let noise_addr = join_host_port(&host, NOISE_PORT);
         Ok(match scheme.as_deref() {
             None => Relay {
                 tcp_addr: with_port(hostport, DEFAULT_RELAY_PORT),
                 host,
                 wss_port: 443,
                 path,
+                noise_addr,
                 forced: None,
             },
-            Some("wss" | "https") => Relay { tcp_addr: tcp_default, host, wss_port: port.unwrap_or(443), path, forced: Some(Transport::Wss) },
-            Some("tcp") => Relay { tcp_addr: with_port(hostport, DEFAULT_RELAY_PORT), host, wss_port: 443, path, forced: Some(Transport::Tcp) },
-            Some(s) => bail!("неизвестная схема адреса релея: {s}:// (можно wss://, https://, tcp://)"),
+            Some("wss" | "https") => Relay { tcp_addr: tcp_default, host, wss_port: port.unwrap_or(443), path, noise_addr, forced: Some(Transport::Wss) },
+            Some("tcp") => Relay { tcp_addr: with_port(hostport, DEFAULT_RELAY_PORT), host, wss_port: 443, path, noise_addr, forced: Some(Transport::Tcp) },
+            Some("noise") => Relay {
+                tcp_addr: tcp_default,
+                host,
+                wss_port: 443,
+                path,
+                noise_addr: join_host_port(&split_host_port(hostport).0, port.unwrap_or(NOISE_PORT)),
+                forced: Some(Transport::Noise),
+            },
+            Some(s) => bail!("неизвестная схема адреса релея: {s}:// (можно wss://, https://, tcp://, noise://)"),
         })
     }
 
@@ -124,8 +146,10 @@ impl Relay {
         match self.forced.unwrap_or(pref) {
             Transport::Tcp => vec![Transport::Tcp],
             Transport::Wss => vec![Transport::Wss],
-            Transport::Auto if proxy_for(&self.host).is_some() => vec![Transport::Wss, Transport::Tcp],
-            Transport::Auto => vec![Transport::Tcp, Transport::Wss],
+            Transport::Noise => vec![Transport::Noise],
+            // noise — последним: TCP и wss не прошли, пробуем защищённый ws:// на 80
+            Transport::Auto if proxy_for(&self.host).is_some() => vec![Transport::Wss, Transport::Tcp, Transport::Noise],
+            Transport::Auto => vec![Transport::Tcp, Transport::Wss, Transport::Noise],
         }
     }
 }
@@ -142,6 +166,7 @@ pub async fn dial(relay: &Relay, pref: Transport) -> Result<(BoxStream, Transpor
                 let limit = if many { TCP_PROBE } else { CONNECT_TIMEOUT };
                 tcp(&relay.tcp_addr, limit).await.map(|s| Box::new(s) as BoxStream)
             }
+            Transport::Noise => noise(relay).await,
             _ => wss(relay).await,
         };
         match r {
@@ -172,6 +197,21 @@ async fn wss(relay: &Relay) -> Result<BoxStream> {
         .await
         .context("таймаут websocket-рукопожатия")??;
     Ok(Box::new(crate::ws::WsStream::new(s, true)))
+}
+
+/// ws:// на порту 80 (без TLS), внутри которого Noise_NK с ключом релея. Прокси не используется:
+/// подмена здесь невозможна без приватного ключа, а CONNECT на порт 80 обычно не разрешён.
+async fn noise(relay: &Relay) -> Result<BoxStream> {
+    let key = crate::noiserelay::relay_pubkey()?;
+    let s = tcp(&relay.noise_addr, CONNECT_TIMEOUT).await?;
+    let mut s = s;
+    timeout(CONNECT_TIMEOUT, crate::ws::client_handshake(&mut s, &relay.host, NOISE_WS_PATH))
+        .await
+        .context("таймаут websocket-рукопожатия (порт 80)")??;
+    let ws: BoxStream = Box::new(crate::ws::WsStream::new(s, true));
+    timeout(CONNECT_TIMEOUT, crate::noiserelay::initiator(ws, &key))
+        .await
+        .context("таймаут Noise-рукопожатия")?
 }
 
 /// TCP (напрямую или через HTTP-прокси) + TLS до host:port. Тестовые переменные:
@@ -328,6 +368,12 @@ mod tests {
         assert_eq!((r.wss_port, r.path.as_str()), (8443, "/zc2"));
         let r = Relay::parse("tcp://1.2.3.4").unwrap();
         assert_eq!((r.tcp_addr.as_str(), r.forced), ("1.2.3.4:7777", Some(Transport::Tcp)));
+        let r = Relay::parse("noise://relay.example.org").unwrap();
+        assert_eq!((r.noise_addr.as_str(), r.forced), ("relay.example.org:80", Some(Transport::Noise)));
+        let r = Relay::parse("noise://relay.example.org:8080").unwrap();
+        assert_eq!(r.noise_addr.as_str(), "relay.example.org:8080");
+        let r = Relay::parse("zc.zalikus.org").unwrap();
+        assert_eq!(r.noise_addr.as_str(), "zc.zalikus.org:80");
         let r = Relay::parse("[2001:db8::1]:7000").unwrap();
         assert_eq!((r.tcp_addr.as_str(), r.host.as_str()), ("[2001:db8::1]:7000", "2001:db8::1"));
         assert!(Relay::parse("ftp://x").is_err());
@@ -350,6 +396,8 @@ mod tests {
     fn transports() {
         assert_eq!(Transport::parse("WSS").unwrap(), Transport::Wss);
         assert_eq!(Transport::parse("443").unwrap(), Transport::Wss);
+        assert_eq!(Transport::parse("noise").unwrap(), Transport::Noise);
+        assert_eq!(Transport::parse("ws80").unwrap(), Transport::Noise);
         assert_eq!(Transport::parse("").unwrap(), Transport::Auto);
         assert!(Transport::parse("udp").is_err());
     }

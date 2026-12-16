@@ -113,6 +113,9 @@ async fn handle(mut s: TcpStream, st: &State, pubkey: Option<&str>) -> Result<()
     keepalive(&s);
     let head = timeout(Duration::from_secs(10), read_headers(&mut s)).await.context("таймаут")??;
     let upgrade = crate::ws::header(&head, "upgrade").unwrap_or("").to_ascii_lowercase();
+    if head.starts_with("GET /zn ") && upgrade == "websocket" {
+        return handle_noise(s, &head, st).await;
+    }
     if !head.starts_with("GET /zc ") || !(upgrade == "zc" || upgrade == "websocket") {
         s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
         return Ok(());
@@ -140,6 +143,34 @@ async fn handle(mut s: TcpStream, st: &State, pubkey: Option<&str>) -> Result<()
         return crate::server::handle_line(s, &line, st, crate::server::Waiting::Tcp).await;
     }
     ssh_via_server(s, &line, st, pubkey).await
+}
+
+/// `GET /zn` (транспорт `noise`): WebSocket, поверх него Noise_NK с приватным ключом релея.
+/// Только релей (`ZC1 …`), ssh через этот путь не отдаём. Без `--noise-key` путь закрыт.
+async fn handle_noise(mut s: TcpStream, head: &str, st: &State) -> Result<()> {
+    let Some(priv_key) = st.noise else {
+        s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+        return Ok(());
+    };
+    let Some(key) = crate::ws::header(head, "sec-websocket-key") else {
+        s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
+        return Ok(());
+    };
+    let resp = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+        crate::ws::accept_key(key)
+    );
+    s.write_all(resp.as_bytes()).await?;
+    let ws = crate::ws::WsStream::new(s, false);
+    let ws: crate::transport::BoxStream = Box::new(ws);
+    let mut ns = timeout(Duration::from_secs(10), crate::noiserelay::responder(ws, &priv_key))
+        .await
+        .context("таймаут Noise-рукопожатия")??;
+    let line = timeout(Duration::from_secs(10), read_line(&mut ns)).await.context("таймаут приветствия")??;
+    if !line.starts_with("ZC1 ") {
+        bail!("на /zn принимаем только ZC1");
+    }
+    crate::server::handle_line(ns, &line, st, crate::server::hold_ws).await
 }
 
 /// `ZCW1 …`: сервер сам заходит на хост по ssh и отдаёт терминал (см. описание модуля).

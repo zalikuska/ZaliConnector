@@ -2,6 +2,7 @@ mod authkey;
 mod client;
 mod config;
 mod host;
+mod noiserelay;
 mod proto;
 mod punch;
 mod server;
@@ -39,6 +40,9 @@ enum Cmd {
         /// Включить HTTPS-вход (за nginx на 443): релей по WebSocket для хостов и клиентов, плюс `zc ssh --https`
         #[arg(long, value_name = "АДРЕС")]
         http: Option<String>,
+        /// Файл ключей Noise релея (создаётся, если нет; права 0600). Включает путь /zn для транспорта noise (нужен --http)
+        #[arg(long, value_name = "ФАЙЛ")]
+        noise_key: Option<std::path::PathBuf>,
     },
     /// Хост: открывает шелл этой машины тем, кто знает код доступа. Без флагов — через релей по умолчанию.
     Host {
@@ -51,8 +55,8 @@ enum Cmd {
         /// Токен релея
         #[arg(long, env = "ZC_RELAY_TOKEN")]
         relay_token: Option<String>,
-        /// Как ходить к релею: auto (TCP 7777, иначе 443), tcp или wss (WebSocket по 443, умеет HTTPS_PROXY)
-        #[arg(long, env = "ZC_TRANSPORT", value_name = "auto|tcp|wss")]
+        /// Как ходить к релею: auto (TCP 7777, иначе 443), tcp, wss (WebSocket по 443, умеет HTTPS_PROXY) или noise (ws:// на 80, ключ релея проверяется)
+        #[arg(long, env = "ZC_TRANSPORT", value_name = "auto|tcp|wss|noise")]
         transport: Option<String>,
         /// Обслужить одну сессию через stdin/stdout (используется `zc ssh`)
         #[arg(long)]
@@ -80,8 +84,8 @@ enum Cmd {
         /// Токен релея
         #[arg(long, env = "ZC_RELAY_TOKEN")]
         relay_token: Option<String>,
-        /// Как ходить к релею: auto (TCP 7777, иначе 443), tcp или wss (WebSocket по 443, умеет HTTPS_PROXY)
-        #[arg(long, env = "ZC_TRANSPORT", value_name = "auto|tcp|wss")]
+        /// Как ходить к релею: auto (TCP 7777, иначе 443), tcp, wss (WebSocket по 443, умеет HTTPS_PROXY) или noise (ws:// на 80, ключ релея проверяется)
+        #[arg(long, env = "ZC_TRANSPORT", value_name = "auto|tcp|wss|noise")]
         transport: Option<String>,
         /// Код доступа хоста (zc1-...). Можно через ZC_CODE; иначе спросит.
         #[arg(short, long, env = "ZC_CODE")]
@@ -113,8 +117,8 @@ enum Cmd {
         /// Токен релея (для режима с КОДом)
         #[arg(long, env = "ZC_RELAY_TOKEN")]
         relay_token: Option<String>,
-        /// Как ходить к релею (для режима с КОДом): auto (TCP 7777, иначе 443), tcp или wss (WebSocket по 443, умеет HTTPS_PROXY)
-        #[arg(long, env = "ZC_TRANSPORT", value_name = "auto|tcp|wss")]
+        /// Как ходить к релею (для режима с КОДом): auto (TCP 7777, иначе 443), tcp, wss (WebSocket по 443, умеет HTTPS_PROXY) или noise (ws:// на 80, ключ релея проверяется)
+        #[arg(long, env = "ZC_TRANSPORT", value_name = "auto|tcp|wss|noise")]
         transport: Option<String>,
 
         /// Не пробивать NAT, гнать через релей (для режима с КОДом)
@@ -183,8 +187,8 @@ async fn main() {
 
 async fn real_main() -> Result<i32> {
     match Cmd::parse() {
-        Cmd::Server { bind, token, no_udp, http } => {
-            server::run(&bind, token, no_udp, http).await?;
+        Cmd::Server { bind, token, no_udp, http, noise_key } => {
+            server::run(&bind, token, no_udp, http, noise_key).await?;
             Ok(0)
         }
         Cmd::Host { listen, relay, relay_token, transport, stdio, shell, no_direct, no_ssh_setup, ssh_key } => {

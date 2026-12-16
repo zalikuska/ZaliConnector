@@ -10,7 +10,6 @@
 
 use crate::proto::{keepalive, read_line};
 use crate::transport::BoxStream;
-use crate::ws::WsStream;
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -33,12 +32,14 @@ pub(crate) enum Waiting {
 
 pub struct State {
     pub(crate) token: Option<String>,
+    /// приватный ключ для транспорта `noise` (путь /zn); без него путь выключен
+    pub(crate) noise: Option<[u8; 32]>,
     waiting: Mutex<HashMap<String, VecDeque<Waiting>>>,
 }
 
 impl State {
-    pub(crate) fn new(token: Option<String>) -> Self {
-        State { token, waiting: Mutex::new(HashMap::new()) }
+    pub(crate) fn new(token: Option<String>, noise: Option<[u8; 32]>) -> Self {
+        State { token, noise, waiting: Mutex::new(HashMap::new()) }
     }
 
     pub(crate) fn push(&self, room: String, s: Waiting) -> bool {
@@ -99,7 +100,10 @@ impl State {
 
 /// Держит ожидающего WebSocket-хоста: читает (так обрабатываются ping/pong и замечается обрыв),
 /// а когда приходит клиент — пишет `GO` и отдаёт соединение.
-pub(crate) fn hold_ws(ws: WsStream<TcpStream>) -> Waiting {
+pub(crate) fn hold_ws<S>(ws: S) -> Waiting
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let (tx, mut rx) = mpsc::channel::<oneshot::Sender<BoxStream>>(1);
     tokio::spawn(async move {
         let mut ws = ws;
@@ -119,7 +123,11 @@ pub(crate) fn hold_ws(ws: WsStream<TcpStream>) -> Waiting {
     Waiting::Ws(tx)
 }
 
-pub async fn run(bind: &str, token: Option<String>, no_udp: bool, http: Option<String>) -> Result<()> {
+pub async fn run(bind: &str, token: Option<String>, no_udp: bool, http: Option<String>, noise_key: Option<std::path::PathBuf>) -> Result<()> {
+    let noise = match &noise_key {
+        Some(p) => Some(crate::noiserelay::load_or_create(p)?),
+        None => None,
+    };
     let listener = TcpListener::bind(bind)
         .await
         .with_context(|| format!("не могу занять {bind}"))?;
@@ -140,7 +148,7 @@ pub async fn run(bind: &str, token: Option<String>, no_udp: bool, http: Option<S
             }
         });
     }
-    let st = Arc::new(State::new(token));
+    let st = Arc::new(State::new(token, noise));
     if let Some(addr) = http {
         crate::web::spawn(&addr, st.clone()).await?;
     }

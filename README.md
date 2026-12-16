@@ -157,7 +157,9 @@ zc connect --relay vps.example.com --relay-token … zc1-…
 zc connect zc1-…                              # auto: сначала TCP 7777, через несколько секунд — 443
 zc connect --transport wss zc1-…              # сразу 443
 zc host --relay wss://zc.zalikus.org          # адрес со схемой wss:// (или https://) — только 443
-zc config --transport wss                     # запомнить способ (auto | tcp | wss), или ZC_TRANSPORT
+zc config --transport wss                     # запомнить способ (auto | tcp | wss | noise), или ZC_TRANSPORT
+zc connect --transport noise zc1-…            # ws:// на порту 80 поверх Noise: релей проверяется по своему ключу
+                                              # (ZC_RELAY_PUBKEY=<64 hex>; прошитый ключ пока не выпущен)
 ```
 
 - Прокси берётся из `HTTPS_PROXY` / `https_proxy` / `ALL_PROXY` (только `http://`, с логином `http://user:pass@host:port`)
@@ -170,6 +172,11 @@ zc config --transport wss                     # запомнить способ 
 
 На релее это включается тем же `zc server --http 127.0.0.1:7780` за nginx, что и `zc ssh --https`
 (`location = /zc` из `deploy/nginx/zc.conf` уже пропускает WebSocket). Для релея по 443 `openssh-client` не нужен.
+
+Транспорт `noise` (ws:// на порту 80, без TLS): на релее `zc server --http 127.0.0.1:7780 --noise-key /путь/noise.key`.
+Файл ключа создаётся сам (права 0600), публичный ключ печатается при старте — его нужно передать клиентам через
+`ZC_RELAY_PUBKEY`. Для работы через порт 80 nginx должен отдавать `location = /zn` без редиректа в server-блоке на 80
+(см. `deploy/nginx/zc-http.conf`). Это только файл в репозитории: на живом релее конфиг пока не применён.
 
 ## Фоновый сервис (переживает перезагрузку)
 

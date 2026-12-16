@@ -52,7 +52,7 @@ jobs:
         shell: pwsh
         run: |
           $name = "zc-${{ matrix.target }}"
-          Compress-Archive -Path "target/${{ matrix.target }}/release/zc.exe" -DestinationPath "$name.zip"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/zc.exe", "target/${{ matrix.target }}/release/zcw.exe" -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -FilePath "$name.zip.sha256" -Encoding ascii
       - uses: actions/upload-artifact@v4

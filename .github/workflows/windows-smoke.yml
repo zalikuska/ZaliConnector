@@ -103,6 +103,41 @@ jobs:
           if ($got -ne 'zc-tunnel-ok') { throw "tunnel: expected echo, got '$got'" }
           Write-Host 'WINDOWS SMOKE OK'
 
+      - name: zcw keeps zc host running and writes the log
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:ZC_NO_SSH_SETUP = '1'
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\zclocal"
+          $env:APPDATA = "$env:RUNNER_TEMP\zcroaming"
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\zc" | Out-Null
+          Set-Content "$env:LOCALAPPDATA\zc\service.args" "--listen`n127.0.0.1:17724"
+          $w = Start-Process "$PWD\target\x86_64-pc-windows-msvc\release\zcw.exe" -PassThru
+          $pidFile = "$env:LOCALAPPDATA\zc\zc-host.pid"
+          Start-Sleep 5
+          $first = Get-Content $pidFile
+          Stop-Process -Id $first -Force
+          Start-Sleep 15
+          $second = Get-Content $pidFile
+          Get-Content "$env:LOCALAPPDATA\zc\zc-host.log"
+          if ($first -eq $second) { throw 'host was not restarted' }
+          Stop-Process -Id $w.Id -Force
+          Start-Sleep 2
+          if (Get-Process -Id $second -ErrorAction SilentlyContinue) { throw 'host outlived the launcher' }
+
+      - name: zc service install / status / uninstall
+        shell: pwsh
+        run: |
+          $zc = "$PWD\target\x86_64-pc-windows-msvc\release\zc.exe"
+          $env:ZC_NO_SSH_SETUP = '1'
+          & $zc service install
+          if ($LASTEXITCODE -ne 0) { throw 'install failed' }
+          schtasks /Query /TN zc-host /XML
+          & $zc service status   # without a logged-on desktop the task may not start: informational
+          & $zc service uninstall
+          if ($LASTEXITCODE -ne 0) { throw 'uninstall failed' }
+          exit 0
+
   # Ручной запуск после выкладки на сервер: ровно та строка, которую выполняют пользователи.
   install:
     if: github.event_name == 'workflow_dispatch'

@@ -10,6 +10,7 @@ mod ssh_setup;
 mod transport;
 mod tunnel;
 mod web;
+mod winsvc;
 mod ws;
 
 use anyhow::{Context, Result};

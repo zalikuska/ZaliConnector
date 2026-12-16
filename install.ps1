@@ -58,7 +58,28 @@
         Expand-Archive -Path $zip -DestinationPath $tmp -Force
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $exe = Join-Path $dir 'zc.exe'
-        Copy-Item -Path (Join-Path $tmp 'zc.exe') -Destination $exe -Force
+        # A running zc.exe / zcw.exe cannot be overwritten, but it can be renamed: move it aside first.
+        foreach ($name in 'zc.exe', 'zcw.exe') {
+            $src = Join-Path $tmp $name
+            if (-not (Test-Path $src)) { continue }   # zcw.exe: not in older releases
+            $dst = Join-Path $dir $name
+            Remove-Item -Path "$dst.old*" -Force -ErrorAction SilentlyContinue   # leftovers of earlier updates
+            $old = $null
+            if (Test-Path $dst) {
+                $old = "$dst.old-" + [guid]::NewGuid().ToString('N')
+                Move-Item -Path $dst -Destination $old
+            }
+            try {
+                Copy-Item -Path $src -Destination $dst -Force
+            } catch {
+                if ($old) { Move-Item -Path $old -Destination $dst -Force }
+                throw
+            }
+        }
+        $service = Test-Path (Join-Path $env:LOCALAPPDATA 'zc\service.args')
+        if (-not $service -and (Get-Process -Name zc -ErrorAction SilentlyContinue)) {
+            Write-Host '! zc is still running the previous version: restart it (e.g. zc host) to use the new one'
+        }
 
         $ver = & $exe --version
         Write-Host "OK installed: $exe ($ver)"
@@ -84,6 +105,12 @@
         Write-Host ''
         Write-Host 'Next:  zc host           - on the machine you want to open'
         Write-Host '       zc connect zc1-.. - on the client'
+
+        # last: if this runs inside a session of the service itself, the restart ends that session
+        if ($service) {
+            Write-Host '-> restarting the background service on the new version'
+            & $exe service restart
+        }
     }
     finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

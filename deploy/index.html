@@ -49,6 +49,12 @@ zc connect 192.168.1.20 -c zc1-…     # напрямую по адресу
 zc server                            # свой релей на VPS (порт 7777 TCP+UDP)</pre>
   <p class="muted">По умолчанию соединение идёт через релей <code>zc.zalikus.org</code> с попыткой перейти на прямое (пробивка NAT). Токен релея сохраняет установка: <code>ZC_RELAY_TOKEN=… sh</code>, либо позже <code>zc config --token …</code>.</p>
 
+  <h2 id="windows-service">Windows: автозапуск хоста</h2>
+  <p class="muted">После установки выполните в PowerShell (от администратора, если хосту нужны права администратора):</p>
+  <pre id="cmdsvc">zc service install</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdsvc').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Хост запускается при входе этого пользователя в Windows, без окна консоли, и перезапускается при падении. Код доступа: <code>zc code</code>. Состояние: <code>zc service status</code>, удалить: <code>zc service uninstall</code>. Ставьте только на свой ПК или с разрешения владельца.</p>
+
   <h2>Скачать вручную</h2>
   <table>
     <tr><th>Платформа</th><th>Файл</th></tr>

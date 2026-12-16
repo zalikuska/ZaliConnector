@@ -1,5 +1,6 @@
 //! Фоновый сервис `zc host`: стартует при входе в систему, перезапускается при падении
-//! и переживает перезагрузку. macOS — LaunchAgent, Linux — systemd (user unit).
+//! и переживает перезагрузку. macOS — LaunchAgent, Linux — systemd (user unit),
+//! Windows — задача Планировщика при входе, запускающая `zcw.exe` (без окна).
 //!
 //! Сервис работает от имени того пользователя, который его установил (не root): шелл хоста —
 //! это шелл этого пользователя. Секреты в файлы сервиса не пишутся: код доступа и токен релея
@@ -219,10 +220,14 @@ pub fn run(action: Action) -> Result<i32> {
     {
         return linux::run(action);
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        return windows::run(action);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         let _ = action;
-        bail!("zc service пока поддерживается только на macOS и Linux");
+        bail!("zc service поддерживается только на macOS, Linux и Windows");
     }
 }
 
@@ -472,6 +477,178 @@ mod linux {
                 require_installed()?;
                 sctl_must(&["restart", UNIT_NAME])?;
                 eprintln!("✓ сервис перезапущен");
+            }
+            Action::Status => return status(),
+        }
+        Ok(0)
+    }
+}
+
+// ----------------------------------------------------------------- Windows (Планировщик)
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use crate::winsvc::*;
+
+    fn data_dir() -> Result<PathBuf> {
+        Ok(PathBuf::from(std::env::var_os("LOCALAPPDATA").context("не задан LOCALAPPDATA")?).join("zc"))
+    }
+
+    fn installed() -> Result<bool> {
+        Ok(sh("schtasks", &["/Query", "/TN", TASK_NAME])?.status.success() && data_dir()?.join(ARGS_FILE).exists())
+    }
+
+    fn require_installed() -> Result<()> {
+        if !installed()? {
+            bail!("сервис не установлен: zc service install");
+        }
+        Ok(())
+    }
+
+    /// schtasks с выводом прямо в консоль: тексты локализованы, разбираем только код возврата.
+    fn schtasks(args: &[&str]) -> Result<()> {
+        let st = Command::new("schtasks").args(args).status().context("не могу запустить schtasks")?;
+        if !st.success() {
+            bail!("schtasks {} завершился с ошибкой", args.join(" "));
+        }
+        Ok(())
+    }
+
+    /// Есть ли процесс с таким именем (и PID, если задан). CSV не зависит от языка системы.
+    fn process_exists(image: &str, pid: Option<u32>) -> Result<bool> {
+        let name = format!("IMAGENAME eq {image}");
+        let by_pid = pid.map(|p| format!("PID eq {p}"));
+        let mut args = vec!["/FO", "CSV", "/NH", "/FI", &name];
+        if let Some(f) = &by_pid {
+            args.extend(["/FI", f]);
+        }
+        let out = sh("tasklist", &args)?;
+        Ok(String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains(&format!("\"{image}\"")))
+    }
+
+    fn host_pid() -> Result<Option<u32>> {
+        let pid = fs::read_to_string(data_dir()?.join(PID_FILE)).ok().and_then(|s| s.trim().parse().ok());
+        Ok(match pid {
+            Some(p) if process_exists("zc.exe", Some(p))? => Some(p),
+            _ => None,
+        })
+    }
+
+    /// Запускает хост или перезапускает уже запущенный. Это всегда последнее действие команды:
+    /// если она выполняется из сессии самого хоста, сессия здесь оборвётся.
+    fn start_or_restart() -> Result<()> {
+        if process_exists(LAUNCHER, None)? {
+            // лаунчер сам поднимет хост заново; задачу не трогаем, иначе погибнем до /Run
+            if let Some(p) = host_pid()? {
+                eprintln!("перезапускаю хост (вернётся через ~10 с)");
+                must("taskkill", &["/F", "/PID", &p.to_string()])?;
+            }
+        } else {
+            // задача старого вида (zc.exe напрямую) тоже могла остаться запущенной
+            let _ = sh("schtasks", &["/End", "/TN", TASK_NAME]);
+            schtasks(&["/Run", "/TN", TASK_NAME])?;
+        }
+        Ok(())
+    }
+
+    fn stop() -> Result<()> {
+        let _ = sh("schtasks", &["/End", "/TN", TASK_NAME]);
+        if process_exists(LAUNCHER, None)? {
+            must("taskkill", &["/F", "/T", "/IM", LAUNCHER])?;
+        }
+        Ok(())
+    }
+
+    /// Запущен ли процесс с правами администратора (`net session` доступна только им).
+    fn elevated() -> bool {
+        sh("net", &["session"]).is_ok_and(|o| o.status.success())
+    }
+
+    fn install(host_args: &[String]) -> Result<()> {
+        if std::env::var_os("XDG_CONFIG_HOME").is_some() {
+            bail!("задан XDG_CONFIG_HOME: задача Планировщика его не увидит. Уберите переменную и повторите");
+        }
+        let sp = spec(host_args)?;
+        let launcher = sp.exe.with_file_name(LAUNCHER);
+        if !launcher.exists() {
+            bail!("нет {}: обновите zc через install.ps1", launcher.display());
+        }
+        let args = format_args_file(&sp.args[1..]).context("перевод строки в аргументе")?;
+        let var = |k: &str| std::env::var(k).with_context(|| format!("не задан {k}"));
+        let user = format!("{}\\{}", var("USERDOMAIN")?, var("USERNAME")?);
+        let data = data_dir()?;
+        fs::create_dir_all(&data)?;
+        let admin = elevated();
+        let xml_path = data.join("task.xml");
+        fs::write(&xml_path, utf16le_bom(&task_xml(&user, &launcher.display().to_string(), admin)))?;
+        let created = schtasks(&["/Create", "/TN", TASK_NAME, "/XML", &xml_path.display().to_string(), "/F"]);
+        let _ = fs::remove_file(&xml_path);
+        created.context("не удалось создать задачу; попробуйте из PowerShell от администратора")?;
+        fs::write(data.join(ARGS_FILE), args)?;
+        announce_code()?;
+        eprintln!("✓ сервис установлен: задача «{TASK_NAME}» в Планировщике");
+        eprintln!("  стартует при входе в Windows без окна и перезапускается при падении");
+        eprintln!("  права: {}", if admin { "администратора" } else { "обычные (для прав администратора установите из PowerShell от администратора)" });
+        eprintln!("  логи: {}", data.join(LOG_FILE).display());
+        eprintln!("  состояние: zc service status · код доступа: zc code");
+        // задача уже создана: без интерактивной сессии /Run может не пройти, это не провал установки
+        if let Err(e) = start_or_restart() {
+            eprintln!("! сейчас запустить не удалось ({e:#}): хост стартует при следующем входе в Windows");
+        }
+        Ok(())
+    }
+
+    fn uninstall() -> Result<()> {
+        if !sh("schtasks", &["/Query", "/TN", TASK_NAME])?.status.success() {
+            eprintln!("сервис не установлен");
+            return Ok(());
+        }
+        // сначала убираем задачу: остановка может оборвать нашу же сессию
+        schtasks(&["/Delete", "/TN", TASK_NAME, "/F"])?;
+        let data = data_dir()?;
+        let _ = fs::remove_file(data.join(ARGS_FILE));
+        let _ = fs::remove_file(data.join(PID_FILE));
+        eprintln!("✓ сервис удалён");
+        if process_exists(LAUNCHER, None)? {
+            must("taskkill", &["/F", "/T", "/IM", LAUNCHER])?;
+        }
+        Ok(())
+    }
+
+    fn status() -> Result<i32> {
+        let inst = installed()?;
+        let pid = host_pid()?;
+        println!("установлен: {}", if inst { "да" } else { "нет" });
+        println!("лаунчер: {}", if process_exists(LAUNCHER, None)? { "запущен" } else { "не запущен" });
+        if let Some(p) = pid {
+            println!("pid = {p}");
+        }
+        println!("запущен: {}", if pid.is_some() { "да" } else { "нет" });
+        Ok(if pid.is_some() { 0 } else { 3 })
+    }
+
+    pub fn run(action: Action) -> Result<i32> {
+        match action {
+            Action::Install { host_args } => install(&host_args)?,
+            Action::Uninstall => uninstall()?,
+            Action::Start => {
+                require_installed()?;
+                if process_exists(LAUNCHER, None)? {
+                    eprintln!("сервис уже запущен");
+                } else {
+                    schtasks(&["/Run", "/TN", TASK_NAME])?;
+                    eprintln!("✓ сервис запущен");
+                }
+            }
+            Action::Stop => {
+                require_installed()?;
+                eprintln!("останавливаю (автозапуск при входе остаётся)");
+                stop()?;
+            }
+            Action::Restart => {
+                require_installed()?;
+                start_or_restart()?;
             }
             Action::Status => return status(),
         }

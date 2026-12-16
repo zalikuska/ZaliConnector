@@ -4,6 +4,9 @@
 
 #[cfg(windows)]
 pub fn spawn() {
+    use std::io::IsTerminal;
+    use std::os::windows::process::CommandExt;
+
     if std::env::var_os("ZC_NO_SSH_SETUP").is_some() {
         return;
     }
@@ -13,7 +16,12 @@ pub fn spawn() {
             return;
         }
         let url = std::env::var("ZC_OPENSSH_URL").unwrap_or_else(|_| "https://zc.zalikus.org/openssh".into());
-        let st = std::process::Command::new("powershell.exe")
+        let mut ps = std::process::Command::new("powershell.exe");
+        // под сервисом (вывод идёт в лог) окно не создаём; в терминале PowerShell пишет в него же
+        if !std::io::stderr().is_terminal() {
+            ps.creation_flags(crate::winsvc::CREATE_NO_WINDOW).stdin(std::process::Stdio::null());
+        }
+        let st = ps
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script)
             .env("ZC_OPENSSH_URL", url)

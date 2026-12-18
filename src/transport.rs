@@ -298,12 +298,61 @@ fn env_any(names: &[&str]) -> Option<String> {
 
 /// HTTP-прокси для этого хоста из `HTTPS_PROXY`/`ALL_PROXY` с учётом `NO_PROXY`.
 pub fn proxy_for(host: &str) -> Option<Proxy> {
-    let url = env_any(&["ZC_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"])?;
+    // порядок: переменные окружения → `zc config --proxy` → системный прокси Windows
+    let url = env_any(&["ZC_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"])
+        .or_else(|| crate::config::load_settings().proxy)
+        .or_else(system_proxy)?;
     let no = env_any(&["no_proxy", "NO_PROXY"]).unwrap_or_default();
     if no_proxy_match(&no, host) {
         return None;
     }
     parse_proxy(&url)
+}
+
+/// Системный прокси Windows (настройки «Прокси-сервер» в Параметрах, реестр текущего пользователя).
+/// PAC-скрипты (AutoConfigURL) не поддерживаются. На других ОС — `None`.
+#[cfg(windows)]
+fn system_proxy() -> Option<String> {
+    fn reg(name: &str) -> Option<String> {
+        let out = std::process::Command::new("reg")
+            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings", "/v", name])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let line = text.lines().find(|l| l.trim_start().starts_with(name))?;
+        let mut it = line.split_whitespace();
+        it.next()?; // имя
+        it.next()?; // тип
+        Some(it.collect::<Vec<_>>().join(" "))
+    }
+    if reg("ProxyEnable")?.trim() != "0x1" {
+        return None;
+    }
+    pick_system_proxy(&reg("ProxyServer")?)
+}
+
+#[cfg(not(windows))]
+fn system_proxy() -> Option<String> {
+    None
+}
+
+/// `host:port` или `http=h:p;https=h:p;…` → адрес для https-трафика.
+#[allow(dead_code)]
+fn pick_system_proxy(v: &str) -> Option<String> {
+    let v = v.trim();
+    if v.is_empty() {
+        return None;
+    }
+    if !v.contains('=') {
+        return Some(v.to_string());
+    }
+    let find = |scheme: &str| {
+        v.split(';').find_map(|p| {
+            let (k, val) = p.split_once('=')?;
+            (k.trim().eq_ignore_ascii_case(scheme) && !val.trim().is_empty()).then(|| val.trim().to_string())
+        })
+    };
+    find("https").or_else(|| find("http"))
 }
 
 pub fn parse_proxy(url: &str) -> Option<Proxy> {
@@ -375,6 +424,14 @@ async fn via_proxy(p: &Proxy, target: &str) -> Result<TcpStream> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_proxy_pick() {
+        assert_eq!(super::pick_system_proxy("proxy.local:3128").as_deref(), Some("proxy.local:3128"));
+        assert_eq!(super::pick_system_proxy("http=a:1;https=b:2;ftp=c:3").as_deref(), Some("b:2"));
+        assert_eq!(super::pick_system_proxy("http=a:1;ftp=c:3").as_deref(), Some("a:1"));
+        assert_eq!(super::pick_system_proxy("  "), None);
+    }
+
     use super::*;
 
     #[test]

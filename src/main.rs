@@ -151,6 +151,9 @@ enum Cmd {
         /// но токен релея увидит тот, кто перехватывает TLS
         #[arg(long, value_name = "on|off")]
         insecure_tls: Option<String>,
+        /// HTTP-прокси для выхода к релею, http://[логин:пароль@]хост:порт (off — убрать). Без него на Windows берётся системный прокси
+        #[arg(long, value_name = "URL")]
+        proxy: Option<String>,
     },
     /// Фоновый сервис `zc host`: стартует при входе в систему, перезапускается и переживает перезагрузку.
     Service {
@@ -297,9 +300,9 @@ async fn real_main() -> Result<i32> {
                 client::ssh(&dest, &ssh_args, &remote_zc).await
             }
         }
-        Cmd::Config { relay, token, transport, insecure_tls } => {
+        Cmd::Config { relay, token, transport, insecure_tls, proxy } => {
             let mut st = config::load_settings();
-            if relay.is_some() || token.is_some() || transport.is_some() || insecure_tls.is_some() {
+            if relay.is_some() || token.is_some() || transport.is_some() || insecure_tls.is_some() || proxy.is_some() {
                 if let Some(r) = relay {
                     transport::Relay::parse(&r)?;
                     st.relay = Some(r);
@@ -317,12 +320,23 @@ async fn real_main() -> Result<i32> {
                         _ => anyhow::bail!("--insecure-tls: on или off"),
                     };
                 }
+                if let Some(p) = proxy {
+                    if p == "off" {
+                        st.proxy = None;
+                    } else {
+                        if transport::parse_proxy(&p).is_none() {
+                            anyhow::bail!("--proxy: нужен http://[логин:пароль@]хост:порт");
+                        }
+                        st.proxy = Some(p);
+                    }
+                }
                 config::save_settings(&st)?;
                 println!("сохранено");
             }
             println!("релей: {}{}", st.relay_or_default(), if st.relay.is_none() { " (по умолчанию)" } else { "" });
             println!("токен: {}", if st.token.is_some() { "задан" } else { "не задан" });
             println!("транспорт: {}", st.transport.as_deref().unwrap_or("auto (по умолчанию)"));
+            println!("прокси: {}", st.proxy.as_deref().map(|_| "задан").unwrap_or(if cfg!(windows) { "системный Windows (если включён)" } else { "из окружения" }));
             println!("проверка сертификата TLS: {}", if st.insecure_tls { "ОТКЛЮЧЕНА" } else { "включена" });
             Ok(0)
         }

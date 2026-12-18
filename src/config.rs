@@ -64,6 +64,8 @@ pub struct Settings {
     pub transport: Option<String>,
     /// не проверять сертификат TLS релея (транспорт wss): сеанс защищён сквозным Noise
     pub insecure_tls: bool,
+    /// HTTP-прокси для выхода к релею (http://[логин:пароль@]хост:порт)
+    pub proxy: Option<String>,
 }
 
 impl Settings {
@@ -90,6 +92,7 @@ pub fn load_settings() -> Settings {
                     "relay" => st.relay = Some(v.to_string()),
                     "token" => st.token = Some(v.to_string()),
                     "transport" => st.transport = Some(v.to_string()),
+                    "proxy" => st.proxy = Some(v.to_string()),
                     "insecure_tls" => st.insecure_tls = matches!(v, "1" | "on" | "true" | "yes"),
                     _ => {}
                 }
@@ -123,6 +126,9 @@ pub fn save_settings(st: &Settings) -> Result<()> {
     }
     if st.insecure_tls {
         writeln!(f, "insecure_tls=1")?;
+    }
+    if let Some(p) = &st.proxy {
+        writeln!(f, "proxy={p}")?;
     }
     Ok(())
 }

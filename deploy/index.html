@@ -152,6 +152,18 @@ zc config
 Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 10 -Encoding UTF8</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdcheck').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
 
+  <p class="muted">Если выход в интернет в сети только через прокси (в логе таймаут к <code>zc.zalikus.org:443</code>, а <code>irm</code> работает): с 0.1.17 на Windows <code>zc</code> сам берёт системный прокси (Параметры, Сеть, Прокси-сервер; PAC-скрипты не поддерживаются). Достаточно обновиться и включить <code>wss</code>:</p>
+  <pre id="cmdproxy">irm https://zc.zalikus.org/install.ps1 | iex
+zc config --transport wss
+zc service restart
+Start-Sleep 20
+Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 5 -Encoding UTF8</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdproxy').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Если прокси задан скриптом или <code>zc</code> его не нашёл, укажите вручную (только <code>http://</code>, при необходимости с логином: <code>http://логин:пароль@адрес:порт</code>). Узнать адрес: <code>netsh winhttp show proxy</code> или Параметры, Сеть, Прокси-сервер. Убрать: <code>zc config --proxy off</code>. Если прокси ещё и подменяет TLS, добавьте <code>--insecure-tls on</code> (см. выше):</p>
+  <pre id="cmdproxyset">zc config --proxy http://АДРЕС:ПОРТ
+zc service restart</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdproxyset').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+
   <h2 id="windows-stop">Windows: завершить хост</h2>
   <p class="muted">Выполните в PowerShell от администратора. Остановить до следующего входа в Windows:</p>
   <pre id="cmdstop">zc service stop</pre>

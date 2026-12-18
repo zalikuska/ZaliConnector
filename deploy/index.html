@@ -100,6 +100,16 @@ zc connect --transport noise zc1-…</pre>
   <pre id="cmdnoiselog">Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 5 -Encoding UTF8</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdnoiselog').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
 
+  <p class="muted">Если клиент пишет «хост с таким кодом сейчас не подключён к релею», хост не дошёл до релея. Частые причины: после <code>setx</code> не было нового входа в Windows (сервис не видит ключ), не выполнено <code>zc config --transport noise</code> (режим <code>auto</code> транспорт noise не пробует) или код сменился. Проверьте на ПК: <code>zc code</code> должен вывести тот же код, что у клиента, а в конце лога должно быть <code>релей: подключён, жду клиентов</code>.</p>
+  <pre id="cmdnoisecheck">zc code
+Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 10 -Encoding UTF8</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdnoisecheck').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Запущенный сервис не видит <code>ZC_RELAY_PUBKEY</code>, пока не начнётся новый сеанс Windows. Чтобы проверить сразу, остановите сервис и запустите хост вручную в этой же консоли:</p>
+  <pre id="cmdnoisemanual">zc service stop
+$env:ZC_RELAY_PUBKEY="8d33977cf4d29d0aee2b5314f463d77706ed5477b5c483ef3af554f8970bb62e"
+zc host --transport noise</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdnoisemanual').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+
   <h2 id="windows-stop">Windows: завершить хост</h2>
   <p class="muted">Выполните в PowerShell от администратора. Остановить до следующего входа в Windows:</p>
   <pre id="cmdstop">zc service stop</pre>

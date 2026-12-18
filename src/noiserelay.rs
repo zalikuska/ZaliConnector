@@ -21,8 +21,8 @@ use tokio::io::{AsyncWriteExt, DuplexStream};
 /// Шаблон Noise: клиент знает статический ключ релея (`NK`); прологу `zc-relay1` отделяет от других протоколов.
 pub const PATTERN: &str = "Noise_NK_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE: &[u8] = b"zc-relay1";
-/// Публичный ключ релея, прошитый в клиент (64 hex). Пусто — пока не выпущен; тогда нужен `ZC_RELAY_PUBKEY`.
-const BAKED_PUBKEY_HEX: &str = "";
+/// Публичный ключ релея, прошитый в клиент (64 hex). Ключ релея zc.zalikus.org; для другого релея задайте `ZC_RELAY_PUBKEY`.
+const BAKED_PUBKEY_HEX: &str = "8d33977cf4d29d0aee2b5314f463d77706ed5477b5c483ef3af554f8970bb62e";
 /// Максимум открытого текста в одном Noise-сообщении (65535 − 16 байт тега).
 const MAX_PLAIN: usize = 65535 - 16;
 const PIPE: usize = 64 * 1024;

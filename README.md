@@ -159,7 +159,7 @@ zc connect --transport wss zc1-…              # сразу 443
 zc host --relay wss://zc.zalikus.org          # адрес со схемой wss:// (или https://) — только 443
 zc config --transport wss                     # запомнить способ (auto | tcp | wss | noise), или ZC_TRANSPORT
 zc connect --transport noise zc1-…            # ws:// на порту 80 поверх Noise: релей проверяется по своему ключу
-                                              # (ZC_RELAY_PUBKEY=<64 hex>; прошитый ключ пока не выпущен)
+                                              # (ключ zc.zalikus.org прошит с 0.1.14; для другого релея ZC_RELAY_PUBKEY=<64 hex>)
 ```
 
 - Прокси берётся из `HTTPS_PROXY` / `https_proxy` / `ALL_PROXY` (только `http://`, с логином `http://user:pass@host:port`)

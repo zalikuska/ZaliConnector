@@ -83,8 +83,8 @@ zc service restart</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdlog2').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
 
   <h2 id="noise">Режим noise (порт 80, без подмены сертификата)</h2>
-  <p class="muted">Если TLS до релея подменяется (UnknownIssuer) или закрыт порт 7777, используйте транспорт <code>noise</code>: <code>ws://</code> на порту 80, релей проверяется по своему ключу. Нужен zc версии 0.1.13 или новее. Хост на Windows (PowerShell), затем выйдите из Windows и войдите снова:</p>
-  <pre id="cmdnoisehost">setx ZC_RELAY_PUBKEY 8d33977cf4d29d0aee2b5314f463d77706ed5477b5c483ef3af554f8970bb62e
+  <p class="muted">Если TLS до релея подменяется (UnknownIssuer) или закрыт порт 7777, используйте транспорт <code>noise</code>: <code>ws://</code> на порту 80, релей проверяется по своему ключу. Нужен zc версии 0.1.14 или новее (ключ релея в нём уже зашит, переменная не нужна). Хост на Windows (PowerShell), затем выйдите из Windows и войдите снова:</p>
+  <pre id="cmdnoisehost">irm https://zc.zalikus.org/install.ps1 | iex
 zc config --transport noise
 zc service restart</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdnoisehost').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>

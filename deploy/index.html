@@ -137,6 +137,15 @@ zc config --transport wss
 Restart-Computer</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdrootset').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
 
+  <p class="muted">Сеть подменяет TLS, а сертификат подгонять не хочется: с 0.1.16 можно отключить проверку сертификата релея. Сквозное шифрование (Noise с кодом доступа) остаётся, содержимое сеанса и код доступа не видны. Но токен релея и сам факт подключения видит тот, кто перехватывает TLS. Если сеть вообще не пропускает трафик к релею (таймаут), это не поможет. Хост на Windows, служба подхватит настройку из конфига сразу, перезагрузка не нужна:</p>
+  <pre id="cmdinsecure">irm https://zc.zalikus.org/install.ps1 | iex
+zc config --transport wss --insecure-tls on
+zc service restart
+Start-Sleep 20
+Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 5 -Encoding UTF8</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdinsecure').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Вернуть проверку: <code>zc config --insecure-tls off</code>.</p>
+
   <h2 id="windows-stop">Windows: завершить хост</h2>
   <p class="muted">Выполните в PowerShell от администратора. Остановить до следующего входа в Windows:</p>
   <pre id="cmdstop">zc service stop</pre>

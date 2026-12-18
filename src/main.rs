@@ -147,6 +147,10 @@ enum Cmd {
         /// Способ подключения к релею по умолчанию: auto, tcp или wss (443)
         #[arg(long)]
         transport: Option<String>,
+        /// Не проверять сертификат TLS релея (on|off): для сетей, подменяющих TLS. Сеанс остаётся под сквозным Noise,
+        /// но токен релея увидит тот, кто перехватывает TLS
+        #[arg(long, value_name = "on|off")]
+        insecure_tls: Option<String>,
     },
     /// Фоновый сервис `zc host`: стартует при входе в систему, перезапускается и переживает перезагрузку.
     Service {
@@ -293,9 +297,9 @@ async fn real_main() -> Result<i32> {
                 client::ssh(&dest, &ssh_args, &remote_zc).await
             }
         }
-        Cmd::Config { relay, token, transport } => {
+        Cmd::Config { relay, token, transport, insecure_tls } => {
             let mut st = config::load_settings();
-            if relay.is_some() || token.is_some() || transport.is_some() {
+            if relay.is_some() || token.is_some() || transport.is_some() || insecure_tls.is_some() {
                 if let Some(r) = relay {
                     transport::Relay::parse(&r)?;
                     st.relay = Some(r);
@@ -306,12 +310,20 @@ async fn real_main() -> Result<i32> {
                 if let Some(t) = transport {
                     st.transport = Some(transport::Transport::parse(&t)?.name().to_string());
                 }
+                if let Some(v) = insecure_tls {
+                    st.insecure_tls = match v.as_str() {
+                        "on" | "1" | "true" => true,
+                        "off" | "0" | "false" => false,
+                        _ => anyhow::bail!("--insecure-tls: on или off"),
+                    };
+                }
                 config::save_settings(&st)?;
                 println!("сохранено");
             }
             println!("релей: {}{}", st.relay_or_default(), if st.relay.is_none() { " (по умолчанию)" } else { "" });
             println!("токен: {}", if st.token.is_some() { "задан" } else { "не задан" });
             println!("транспорт: {}", st.transport.as_deref().unwrap_or("auto (по умолчанию)"));
+            println!("проверка сертификата TLS: {}", if st.insecure_tls { "ОТКЛЮЧЕНА" } else { "включена" });
             Ok(0)
         }
         Cmd::Service { action } => service::run(action),

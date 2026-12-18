@@ -264,10 +264,23 @@ fn tls_connector() -> Result<tokio_rustls::TlsConnector> {
             Err(e) => crate::punch::debug(&format!("{var}: {e}")),
         }
     }
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = if crate::config::insecure_tls() {
+        static WARN: std::sync::Once = std::sync::Once::new();
+        WARN.call_once(|| {
+            eprintln!("[zc: проверка сертификата TLS релея отключена; сеанс защищён сквозным шифрованием, но токен релея видит любой, кто перехватывает TLS]")
+        });
+        rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(crate::punch::AcceptAny(provider)))
+            .with_no_client_auth()
+    } else {
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth()
+    };
     Ok(tokio_rustls::TlsConnector::from(Arc::new(cfg)))
 }
 

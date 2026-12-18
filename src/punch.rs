@@ -100,7 +100,7 @@ fn transport() -> Arc<TransportConfig> {
 
 /// Сертификат не проверяем: личность проверяет Noise с кодом доступа поверх потока.
 #[derive(Debug)]
-struct AcceptAny(Arc<CryptoProvider>);
+pub(crate) struct AcceptAny(pub(crate) Arc<CryptoProvider>);
 
 impl ServerCertVerifier for AcceptAny {
     fn verify_server_cert(

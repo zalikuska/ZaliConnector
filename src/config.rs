@@ -62,6 +62,8 @@ pub struct Settings {
     pub token: Option<String>,
     /// auto | tcp | wss
     pub transport: Option<String>,
+    /// не проверять сертификат TLS релея (транспорт wss): сеанс защищён сквозным Noise
+    pub insecure_tls: bool,
 }
 
 impl Settings {
@@ -88,12 +90,21 @@ pub fn load_settings() -> Settings {
                     "relay" => st.relay = Some(v.to_string()),
                     "token" => st.token = Some(v.to_string()),
                     "transport" => st.transport = Some(v.to_string()),
+                    "insecure_tls" => st.insecure_tls = matches!(v, "1" | "on" | "true" | "yes"),
                     _ => {}
                 }
             }
         }
     }
     st
+}
+
+/// Нужно ли пропускать проверку сертификата TLS релея: `ZC_TLS_INSECURE=1` или `zc config --insecure-tls on`.
+pub fn insecure_tls() -> bool {
+    match std::env::var("ZC_TLS_INSECURE") {
+        Ok(v) if !v.trim().is_empty() => matches!(v.trim(), "1" | "on" | "true" | "yes"),
+        _ => load_settings().insecure_tls,
+    }
 }
 
 pub fn save_settings(st: &Settings) -> Result<()> {
@@ -109,6 +120,9 @@ pub fn save_settings(st: &Settings) -> Result<()> {
     }
     if let Some(t) = &st.transport {
         writeln!(f, "transport={t}")?;
+    }
+    if st.insecure_tls {
+        writeln!(f, "insecure_tls=1")?;
     }
     Ok(())
 }

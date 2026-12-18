@@ -123,6 +123,20 @@ Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 5 -Encoding UTF8</pre>
   <pre id="cmdchain2">$t=[Net.Sockets.TcpClient]::new('zc.zalikus.org',443); $s=[Net.Security.SslStream]::new($t.GetStream(),$false,[Net.Security.RemoteCertificateValidationCallback]{ param($a,$cert,$chain,$err) $global:zcchain=@($chain.ChainElements | ForEach-Object { [Security.Cryptography.X509Certificates.X509Certificate2]::new($_.Certificate.RawData) }); $true }); $s.AuthenticateAsClient('zc.zalikus.org'); $t.Close(); $global:zcchain | Format-List Subject, Issuer</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdchain2').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
 
+  <p class="muted">Если в цепочке один самоподписанный корень сети (например <code>CN=Web secure CA</code>), это фильтр, который перешифровывает HTTPS. Доверять ему стоит, только если ПК и сеть ваши или это согласовано с администратором: оператор сети увидит токен релея и служебный обмен с релеем (код доступа и терминал шифруются отдельно). Иначе используйте другую сеть или попросите добавить <code>zc.zalikus.org</code> в исключения фильтра. В том же окне PowerShell, где выводилась цепочка, сохраните корень в файл (должно вывести число больше нуля):</p>
+  <pre id="cmdsaveroot">$pem = $global:zcchain | Where-Object { $_.Subject -eq $_.Issuer } | ForEach-Object { "-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($_.RawData,'InsertLineBreaks') + "`n-----END CERTIFICATE-----" }; $pem | Set-Content "$env:LOCALAPPDATA\zc\ca.pem" -Encoding ascii; @($pem).Count</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdsaveroot').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Проверка сразу, без перезагрузки: остановите сервис и запустите хост вручную в этой консоли. В конце должно быть <code>релей: подключён</code>:</p>
+  <pre id="cmdrootrun">zc service stop
+$env:ZC_CA_FILE="$env:LOCALAPPDATA\zc\ca.pem"
+zc host --transport wss</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdrootrun').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Закрепить для сервиса (он видит переменную только после нового входа в Windows):</p>
+  <pre id="cmdrootset">setx ZC_CA_FILE "$env:LOCALAPPDATA\zc\ca.pem"
+zc config --transport wss
+Restart-Computer</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdrootset').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+
   <h2 id="windows-stop">Windows: завершить хост</h2>
   <p class="muted">Выполните в PowerShell от администратора. Остановить до следующего входа в Windows:</p>
   <pre id="cmdstop">zc service stop</pre>

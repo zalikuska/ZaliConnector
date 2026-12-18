@@ -114,7 +114,9 @@ zc host --transport noise</pre>
   <p class="muted">Если на <code>curl.exe -i http://zc.zalikus.org/zn</code> приходит <code>302</code> на страницу входа Wi-Fi (например <code>edu.wifi.rt.ru</code>), порт 80 перехватывает портал авторизации сети, и <code>noise</code> там не работает. Пройдите авторизацию в браузере либо используйте <code>wss</code>: начиная с 0.1.15 <code>zc</code> доверяет сертификатам из системного хранилища Windows, ручной <code>ca.pem</code> не нужен.</p>
   <pre id="cmdwss">irm https://zc.zalikus.org/install.ps1 | iex
 zc config --transport wss
-zc service restart</pre>
+zc service restart
+Start-Sleep 20
+Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 5 -Encoding UTF8</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdwss').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
 
   <h2 id="windows-stop">Windows: завершить хост</h2>

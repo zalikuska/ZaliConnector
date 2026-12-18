@@ -146,6 +146,12 @@ Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 5 -Encoding UTF8</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdinsecure').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
   <p class="muted">Вернуть проверку: <code>zc config --insecure-tls off</code>.</p>
 
+  <p class="muted">Хост не подключается? Проверьте настройки и лог. В выводе <code>zc config</code> должно быть <code>транспорт: wss</code> и <code>проверка сертификата TLS: ОТКЛЮЧЕНА</code> (если «включена», версия старше 0.1.16: повторите <code>irm … | iex</code>). В конце лога ищите <code>релей: подключён</code>; таймаут к <code>zc.zalikus.org:443</code> значит, что сеть не пропускает трафик к релею (нужна другая сеть или разрешение администратора):</p>
+  <pre id="cmdcheck">zc --version
+zc config
+Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 10 -Encoding UTF8</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdcheck').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+
   <h2 id="windows-stop">Windows: завершить хост</h2>
   <p class="muted">Выполните в PowerShell от администратора. Остановить до следующего входа в Windows:</p>
   <pre id="cmdstop">zc service stop</pre>

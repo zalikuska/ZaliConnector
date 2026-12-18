@@ -55,6 +55,42 @@ zc server                            # свой релей на VPS (порт 77
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdsvc').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
   <p class="muted">Хост запускается при входе этого пользователя в Windows, без окна консоли, и перезапускается при падении. Код доступа: <code>zc code</code>. Состояние: <code>zc service status</code>, удалить: <code>zc service uninstall</code>. Ставьте только на свой ПК или с разрешения владельца.</p>
 
+  <p class="muted">Если хост не виден через релей, задайте токен релея (вместо <code>ТОКЕН</code>) и перезапустите сервис:</p>
+  <pre id="cmdtoken">zc config --token ТОКЕН
+zc service restart</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdtoken').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Секунд через 15 в конце лога должно быть <code>релей: подключён, жду клиентов</code>:</p>
+  <pre id="cmdlog">Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 10 -Encoding UTF8</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdlog').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+
+  <h2 id="windows-cert">Windows: ошибка сертификата UnknownIssuer</h2>
+  <p class="muted">Если в логе <code>invalid peer certificate: UnknownIssuer</code>, сеть или антивирус подменяет сертификат. Узнайте, кто его выдал:</p>
+  <pre id="cmdissuer">$t=[Net.Sockets.TcpClient]::new('zc.zalikus.org',443); $s=[Net.Security.SslStream]::new($t.GetStream(),$false,{$true}); $s.AuthenticateAsClient('zc.zalikus.org'); $s.RemoteCertificate.Issuer; $t.Close()</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdissuer').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Если это Минцифры (Russian Trusted), можно разрешить <code>zc</code> доверять этому сертификату. Тот, кто подменяет сертификат, увидит токен релея и служебный обмен с релеем; код доступа и терминал шифруются отдельно. В чужой сети сначала согласуйте это с администратором. PowerShell от администратора, команда должна вывести число больше нуля:</p>
+  <pre id="cmdca">$pem = Get-ChildItem Cert:\LocalMachine\Root, Cert:\LocalMachine\CA, Cert:\CurrentUser\Root, Cert:\CurrentUser\CA | Where-Object Subject -like '*Russian Trusted*' | ForEach-Object { "-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($_.RawData, 'InsertLineBreaks') + "`n-----END CERTIFICATE-----" }; $pem | Set-Content "$env:LOCALAPPDATA\zc\ca.pem" -Encoding ascii; @($pem).Count</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdca').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Если вывело <code>0</code>, сертификата с таким именем в Windows нет: дальше не продолжайте, а посмотрите всю цепочку, которую получает ПК:</p>
+  <pre id="cmdchain">$t=[Net.Sockets.TcpClient]::new('zc.zalikus.org',443); $s=[Net.Security.SslStream]::new($t.GetStream(),$false,[Net.Security.RemoteCertificateValidationCallback]{ param($a,$cert,$chain,$err) $global:zcchain=@($chain.ChainElements | ForEach-Object { [Security.Cryptography.X509Certificates.X509Certificate2]::new($_.Certificate.RawData) }); $true }); $s.AuthenticateAsClient('zc.zalikus.org'); $t.Close(); $global:zcchain | Format-List Subject, Issuer</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdchain').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Укажите <code>zc</code> этот файл и перезагрузите ПК:</p>
+  <pre id="cmdsetca">setx ZC_CA_FILE "$env:LOCALAPPDATA\zc\ca.pem"</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdsetca').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <pre id="cmdreboot">Restart-Computer</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdreboot').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">После входа в Windows подождите полминуты и проверьте лог, должно быть <code>релей: подключён по 443</code>:</p>
+  <pre id="cmdlog2">Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 5 -Encoding UTF8</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdlog2').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+
+  <h2 id="windows-stop">Windows: завершить хост</h2>
+  <p class="muted">Выполните в PowerShell от администратора. Остановить до следующего входа в Windows:</p>
+  <pre id="cmdstop">zc service stop</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdstop').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+  <p class="muted">Завершить совсем: убрать автозапуск и закрыть все процессы <code>zc</code>, включая запущенные вручную:</p>
+  <pre id="cmdkill">zc service uninstall
+Stop-Process -Name zcw,zc -Force -ErrorAction SilentlyContinue</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdkill').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+
   <h2>Скачать вручную</h2>
   <table>
     <tr><th>Платформа</th><th>Файл</th></tr>

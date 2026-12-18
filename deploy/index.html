@@ -119,6 +119,10 @@ Start-Sleep 20
 Get-Content $env:LOCALAPPDATA\zc\zc-host.log -Tail 5 -Encoding UTF8</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdwss').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
 
+  <p class="muted">Если и на 0.1.15 в логе по-прежнему <code>UnknownIssuer</code>, в хранилище Windows нет корня, которым подписан подменный сертификат (Windows подгружает такие корни лениво, поэтому <code>irm</code> работает, а <code>zc</code> нет). Узнайте всю цепочку, которую получает ПК, и пришлите вывод:</p>
+  <pre id="cmdchain2">$t=[Net.Sockets.TcpClient]::new('zc.zalikus.org',443); $s=[Net.Security.SslStream]::new($t.GetStream(),$false,[Net.Security.RemoteCertificateValidationCallback]{ param($a,$cert,$chain,$err) $global:zcchain=@($chain.ChainElements | ForEach-Object { [Security.Cryptography.X509Certificates.X509Certificate2]::new($_.Certificate.RawData) }); $true }); $s.AuthenticateAsClient('zc.zalikus.org'); $t.Close(); $global:zcchain | Format-List Subject, Issuer</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdchain2').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+
   <h2 id="windows-stop">Windows: завершить хост</h2>
   <p class="muted">Выполните в PowerShell от администратора. Остановить до следующего входа в Windows:</p>
   <pre id="cmdstop">zc service stop</pre>

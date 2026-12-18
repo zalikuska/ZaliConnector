@@ -239,12 +239,20 @@ fn server_name(host: &str) -> Result<quinn::rustls::pki_types::ServerName<'stati
     quinn::rustls::pki_types::ServerName::try_from(host.to_string()).context("плохое имя сервера")
 }
 
-/// Корни: встроенные (webpki) + дополнительные из `ZC_CA_FILE` и `SSL_CERT_FILE` (PEM) —
-/// нужны за прокси, которые перешифровывают TLS своим сертификатом.
+/// Корни: встроенные (webpki) + системное хранилище ОС (Windows/macOS/Linux) + дополнительные из
+/// `ZC_CA_FILE` и `SSL_CERT_FILE` (PEM) — нужны за прокси и порталами, которые перешифровывают TLS
+/// своим сертификатом (его корень обычно уже стоит в системе).
 fn tls_connector() -> Result<tokio_rustls::TlsConnector> {
     use quinn::rustls::{self, pki_types::{pem::PemObject, CertificateDer}};
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let native = rustls_native_certs::load_native_certs();
+    for e in &native.errors {
+        crate::punch::debug(&format!("системные сертификаты: {e}"));
+    }
+    for c in native.certs {
+        let _ = roots.add(c);
+    }
     for var in ["ZC_CA_FILE", "SSL_CERT_FILE"] {
         let Some(path) = std::env::var_os(var) else { continue };
         match CertificateDer::pem_file_iter(&path) {

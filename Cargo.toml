@@ -1,6 +1,6 @@
 [package]
 name = "zc"
-version = "0.1.14"
+version = "0.1.15"
 edition = "2024"
 description = "ZaliConnector (zc) — терминальный доступ к другому компьютеру: напрямую, через релей с пробивкой NAT, по ssh"
 
@@ -19,6 +19,7 @@ socket2 = "0.6.5"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "io-std", "macros", "sync", "time", "signal", "process"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
 webpki-roots = "1.0.12"
+rustls-native-certs = "0.8"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }

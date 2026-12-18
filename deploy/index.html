@@ -111,6 +111,12 @@ zc host --transport noise</pre>
   <button onclick="navigator.clipboard.writeText(document.getElementById('cmdnoisemanual').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
 
   <p class="muted">Если в логе повторяется <code>ключ релея не задан</code>, сервис запущен без переменной <code>ZC_RELAY_PUBKEY</code>: <code>setx</code> действует только на новые сеансы. Перезагрузите ПК (или выйдите из Windows и войдите снова); автозапуск срабатывает при входе пользователя, поэтому на экране входа хост не поднимется. Не хотите ждать — запустите хост вручную блоком выше.</p>
+  <p class="muted">Если на <code>curl.exe -i http://zc.zalikus.org/zn</code> приходит <code>302</code> на страницу входа Wi-Fi (например <code>edu.wifi.rt.ru</code>), порт 80 перехватывает портал авторизации сети, и <code>noise</code> там не работает. Пройдите авторизацию в браузере либо используйте <code>wss</code>: начиная с 0.1.15 <code>zc</code> доверяет сертификатам из системного хранилища Windows, ручной <code>ca.pem</code> не нужен.</p>
+  <pre id="cmdwss">irm https://zc.zalikus.org/install.ps1 | iex
+zc config --transport wss
+zc service restart</pre>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('cmdwss').textContent).then(()=>{this.textContent='Скопировано';setTimeout(()=>this.textContent='Копировать',1500)})">Копировать</button>
+
   <h2 id="windows-stop">Windows: завершить хост</h2>
   <p class="muted">Выполните в PowerShell от администратора. Остановить до следующего входа в Windows:</p>
   <pre id="cmdstop">zc service stop</pre>
